@@ -7,6 +7,7 @@
 [alerts]
 urls_file = "/run/secrets/alert_urls"   # Apprise URLs, one per line
 # failing_minutes = 30
+# failing_minutes_by_source = { vaillant = 75 }   # sources that pause on purpose after an error
 # backlog_minutes = 15
 # progress_hours = 3
 # progress_hours_by_source = { heating = 6 }   # sources whose progress trails by design

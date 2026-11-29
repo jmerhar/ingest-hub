@@ -205,6 +205,23 @@ def test_read_urls(tmp_path):
         read_urls(path)
 
 
+async def test_a_source_can_have_its_own_failing_threshold():
+    harness = Harness(failing_minutes=30, failing_minutes_by_source={"vaillant": 75})
+    harness.sources = [
+        healthy(name="frank", last_success=NOW - 3600, last_error="boom", last_error_at=NOW - 10),
+        healthy(name="vaillant", last_success=NOW - 3600, last_error="503", last_error_at=NOW - 10),
+    ]
+    await harness.monitor.check()
+    assert harness.titles() == ["ingest-hub: frank: failing"]
+    harness.sources = [
+        healthy(
+            name="vaillant", last_success=NOW - 80 * 60, last_error="503", last_error_at=NOW - 10
+        ),
+    ]
+    await harness.monitor.check()
+    assert harness.titles()[-1] == "ingest-hub: vaillant: failing"
+
+
 async def test_a_source_can_have_its_own_stall_threshold():
     harness = Harness(progress_hours=3, progress_hours_by_source={"plugs": 6})
     harness.sources = [healthy(progress={"dev-a": int((NOW - 4 * 3600) * 1000)})]

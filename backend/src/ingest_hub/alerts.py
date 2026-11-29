@@ -42,6 +42,9 @@ class AlertsConfig(BaseModel):
     #: A file holding Apprise URLs, one per line; blank lines and ``#`` comments are ignored.
     urls_file: Path
     failing_minutes: float = Field(30, gt=0)
+    #: ``failing_minutes`` for particular sources, by name, such as one that pauses for a while
+    #: on purpose after an error.
+    failing_minutes_by_source: dict[str, float] = Field(default_factory=dict)
     backlog_minutes: float = Field(15, gt=0)
     progress_hours: float = Field(3, gt=0)
     #: ``progress_hours`` for particular sources, by name, such as one whose progress trails by
@@ -88,7 +91,9 @@ def _problems(
     error_at = source.get("last_error_at")
     erring = error_at is not None and (last is None or error_at > last)
     quiet_for = now - (last if last is not None else started)
-    if erring and quiet_for > config.failing_minutes * 60:
+    name = str(source.get("name"))
+    failing_minutes = config.failing_minutes_by_source.get(name, config.failing_minutes)
+    if erring and quiet_for > failing_minutes * 60:
         since = "since it started" if last is None else f"for {quiet_for / 60:.0f} min"
         found["failing"] = (
             f"has not completed a round of work {since}: {source.get('last_error') or '?'}"

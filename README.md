@@ -33,6 +33,9 @@ is in `./data`, and `./secrets` is mounted read-only at `/run/secrets`.
 | Variable | Default | |
 |---|---|---|
 | `DATA_DIR` | `/data` in the image | Configuration, spools, cursors, status file, log. |
+
+The log is `logs/ingest-hub.log` in the data directory, rotated at 5 MB across five files, and it
+keeps its history across restarts. `docker logs` shows only the current container's run.
 | `CONFIG_FILE` | `$DATA_DIR/config/sources.toml` | The configuration file. |
 | `SPOOL_MAX_BYTES` | 256 MiB | Each source's spool limit; beyond it the oldest batches are dropped. |
 | `WEB_PORT` | `8000` in the image | The status page and `/health`; unset, `run` serves nothing and the health probe reads the status file. |
@@ -93,7 +96,8 @@ checked once a minute:
 | rejected | its destination refused batches for good since the last check |
 
 `progress_hours_by_source` sets the stall threshold for particular sources, such as one whose
-progress trails by design (`{ heating = 6 }`). An ongoing problem is repeated every
+progress trails by design (`{ heating = 6 }`), and `failing_minutes_by_source` the failing one
+(`{ vaillant = 75 }` for a source that pauses for an hour after an error). An ongoing problem is repeated every
 `repeat_hours` (6), and a message follows when it clears.
 
 ## Sources
