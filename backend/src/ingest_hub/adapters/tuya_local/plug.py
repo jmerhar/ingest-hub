@@ -33,9 +33,10 @@ class LocalPlug:
         self, device_id: str, address: str, local_key: str, port: int, version: str
     ) -> None:
         self._id = device_id
-        self._address = address
         self._key = local_key
-        self._port = port
+        #: Where the device is read: its host and port, compared with announcements by the source.
+        self.address = address
+        self.port = port
         #: The version that answered last, or the announced one; None until one has answered.
         self.version: str | None = version or None
 
@@ -47,10 +48,10 @@ class LocalPlug:
         candidates = (self.version,) if self.version else VERSIONS
         for version in candidates:
             device = tinytuya.Device(
-                self._id, self._address, self._key, version=float(version), port=self._port
+                self._id, self.address, self._key, version=float(version), port=self.port
             )
             reply = device.status()
             if isinstance(reply, Mapping) and isinstance(reply.get("dps"), Mapping):
                 self.version = version
                 return dict(reply["dps"])
-        raise PlugError(f"does not answer at {self._address}:{self._port}")
+        raise PlugError(f"does not answer at {self.address}:{self.port}")

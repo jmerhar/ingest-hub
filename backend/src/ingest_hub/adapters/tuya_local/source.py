@@ -7,14 +7,17 @@ port. Each device is written to the table of its category, ``<table_prefix><cate
 same tags and fields as the cloud source wrote; its progress is the time of the last sample
 delivered.
 
-Energy is integrated from the plug's power, not read from its own counter: see ``energy``. The
-counter the plug reports (data point 17) is kept as ``counter_raw``, for comparison. Energy
-carried over from before a restart is lost, which is at most one watt-hour per device.
+Energy is integrated from a plug's power (category ``cz``), not read from its own counter: see
+``energy``. Other categories have no energy field. The counter the plug reports (data point 17) is
+kept as ``counter_raw``, for comparison. Energy carried over from before a restart is lost, which is
+at most one watt-hour per device.
 
-A category without a table is reported as a problem and holds back the source's success, so the
-failing alert names it. A device that does not answer is reported once when it stops answering and
-once when it answers again, not on every poll. A batch the destination refuses is kept and offered
-again on the next poll; progress does not move past samples that were never delivered.
+Some problems fail the source, so the failing alert names them: a category with no table, a device
+list that cannot be fetched, a batch the destination refuses, and a poll in which no device answers.
+A device that does not answer, or is not on the LAN, is reported once when it starts failing and
+again when it recovers; the source still succeeds while other devices answer. A refused batch is
+kept, reads continue, and the batches are offered again in order; progress moves only past delivered
+samples. The kept batches are bounded by ``MAX_PENDING``.
 """
 
 from __future__ import annotations
@@ -43,7 +46,7 @@ COUNTER_FIELD = "counter_raw"
 #: The field the integrated energy is written to, in whole watt-hours, as the cloud source named it.
 ENERGY_FIELD = "add_ele"
 POWER_FIELD = "cur_power"
-#: The category of smart plugs, whose energy is integrated; other categories have no energy field.
+#: The category of smart plugs: the only one whose energy is integrated, and must report power.
 PLUG_CATEGORY = "cz"
 #: How long after a failed device-list fetch the next one is tried.
 RETRY_MS = 60_000
@@ -113,7 +116,7 @@ def _has_power(device: AccountDevice) -> bool:
 
 @dataclass
 class _Target:
-    """A device the source reads: its plug, its integrator, and what it last said."""
+    """A device the source reads: its plug, its integrator, and whether it is failing."""
 
     device: AccountDevice
     plug: LocalPlug
@@ -123,11 +126,10 @@ class _Target:
 
 @dataclass
 class _Plan:
-    """What one refresh found: the devices to read, and those it could not place."""
+    """What one refresh found: the devices to read, and the categories with no table."""
 
     targets: dict[str, _Target] = field(default_factory=dict)
     unmapped: dict[str, int] = field(default_factory=dict)
-    unreachable: list[str] = field(default_factory=list)
 
 
 @dataclass(frozen=True)
@@ -161,80 +163,97 @@ class TuyaLocalSource:
         poll = Job("poll", self._params.poll_seconds, lambda: self.poll(context))
         await Schedule(context, [poll]).run()
 
-    async def poll(self, context: SourceContext) -> None:
-        """Refresh the plan when it is due, offer any refused batches again, read every planned
-        plug, and deliver what was read."""
+    async def poll(self, context: SourceContext) -> bool:
+        """One round: refresh the plan when due, read every reachable plug, and deliver in order.
+
+        Returns False when the round reported a problem that fails the source; the scheduler then
+        does not count it as a success.
+        """
+        ok = True
+        if context.now_ms() >= self._next_refresh_ms:
+            ok = await self.refresh(context) and ok
         now = context.now_ms()
-        if now >= self._next_refresh_ms:
-            await self.refresh(context)
-        if not await self._deliver_pending(context):
-            return
         announced = read_announcements(self._params.discovery_file)
-        now = context.now_ms()
-        targets = [
-            t for t in self._plan.targets.values() if self._reachable(context, t, announced, now)
-        ]
+        readable: list[_Target] = []
+        for target in self._plan.targets.values():
+            address = self._current_address(context, target, announced, now)
+            if address is None:
+                continue
+            self._follow(target, address)
+            readable.append(target)
         results = await asyncio.gather(
-            *(self._read(context, target, now) for target in targets), return_exceptions=True
+            *(self._read(context, target, now) for target in readable), return_exceptions=True
         )
         points: list[Point] = []
         progress: list[Progress] = []
-        for target, built in zip(targets, results, strict=True):
+        answered = 0
+        for target, built in zip(readable, results, strict=True):
             if isinstance(built, BaseException):
-                # Only a read's own failure is expected; anything else is reported by type and the
-                # device is skipped for this poll, while the others are still delivered.
+                # Only a read's own failure is expected; anything else is reported by type, and the
+                # device is skipped for this poll while the others are still delivered.
                 self._report_failing(context, target, f"read failed: {type(built).__name__}")
                 continue
             if built is None:
                 continue
+            answered += 1
             device_points, latest = built
             points.extend(device_points)
             progress.append(Progress(target.device.id, latest))
-        if (points or progress) and not await context.emit(points, progress):
-            self._hold(context, points, progress)
-            return
-        # With a category that has no table, the round is not a success: the failing alert then
-        # names the category until a table exists or the device is removed.
-        if not self._plan.unmapped and any(not t.failing for t in targets):
+        if points or progress:
+            self._pending.append((points, progress))
+        if len(self._pending) > MAX_PENDING:
+            dropped, _ = self._pending.pop(0)
+            context.problem(
+                f"{len(dropped)} sample(s) dropped: the destination refused them too long"
+            )
+            ok = False
+        ok = await self._deliver(context) and ok
+        if self._plan.targets and answered == 0:
+            ok = False
+        if ok:
             context.succeeded()
+        return ok
 
-    async def _deliver_pending(self, context: SourceContext) -> bool:
-        """Offer the refused batches again, oldest first; False when one is refused again."""
+    async def _deliver(self, context: SourceContext) -> bool:
+        """Offer the kept batches in order, stopping at the first refused; True when all went."""
         while self._pending:
             points, progress = self._pending[0]
             if not await context.emit(points, progress):
-                context.problem("a batch is still refused; it is offered again on the next poll")
+                context.problem("a batch was refused; it is offered again on the next poll")
                 return False
             self._pending.pop(0)
         return True
 
-    def _hold(self, context: SourceContext, points: list[Point], progress: list[Progress]) -> None:
-        """Keep a refused batch for the next polls, dropping the oldest past the bound."""
-        self._pending.append((points, progress))
-        if len(self._pending) > MAX_PENDING:
-            dropped = self._pending.pop(0)
-            context.problem(
-                f"{len(dropped[0])} sample(s) dropped: the destination refused them too long"
-            )
-        context.problem("a batch was refused; it is offered again on the next poll")
-
-    def _reachable(
+    def _current_address(
         self,
         context: SourceContext,
         target: _Target,
         announced: dict[str, Announcement],
         now_ms: int,
-    ) -> bool:
-        """Whether a target may be read now: an override always, a LAN device only while its
-        announcement is fresh. A device that goes quiet is reported once, not on every poll."""
-        if target.device.id in self._params.overrides:
-            return True
-        if fresh(
+    ) -> _Address | None:
+        """Where the target is read this poll: its override, else the LAN's latest announcement.
+
+        A LAN device whose announcement has gone stale is not read; it is reported once.
+        """
+        override = self._params.overrides.get(target.device.id)
+        if override is not None:
+            return _Address(override.host, override.port, override.version or "")
+        heard = fresh(
             announced.get(target.device.id), now_ms / 1000, self._params.lan_stale_minutes * 60
-        ):
-            return True
-        self._report_failing(context, target, "has no recent LAN announcement")
-        return False
+        )
+        if heard is None:
+            self._report_failing(context, target, "has no recent LAN announcement")
+            return None
+        return _Address(heard.address, PORT, heard.version)
+
+    def _follow(self, target: _Target, address: _Address) -> None:
+        """Read the target at the address last heard, keeping its integrator and version."""
+        if target.plug.address == address.host and target.plug.port == address.port:
+            return
+        version = address.version or target.plug.version or ""
+        target.plug = LocalPlug(
+            target.device.id, address.host, target.device.local_key, address.port, version
+        )
 
     def _report_failing(self, context: SourceContext, target: _Target, message: str) -> None:
         """Report a device once when it starts failing; a device still failing is silent."""
@@ -244,8 +263,8 @@ class TuyaLocalSource:
         context.problem(f"device {target.device.id}: {message}")
         logger.warning("Tuya local: device %s %s", target.device.id, message)
 
-    async def refresh(self, context: SourceContext) -> None:
-        """Fetch the device list and plan what to read.
+    async def refresh(self, context: SourceContext) -> bool:
+        """Fetch the device list and plan what to read; False when it reported a failing problem.
 
         A failed fetch keeps the plan already made, so a service restart does not stop polling, and
         it is tried again after a minute.
@@ -260,7 +279,7 @@ class TuyaLocalSource:
             self._next_refresh_ms = now + RETRY_MS
             context.problem(f"device list not refreshed: {type(error).__name__}")
             logger.error("Tuya local: device list not refreshed: %s", type(error).__name__)
-            return
+            return False
         self._next_refresh_ms = now + int(self._params.refresh_minutes * 60_000)
         if malformed:
             context.problem(f"{malformed} device entr{'y' if malformed == 1 else 'ies'} malformed")
@@ -268,6 +287,7 @@ class TuyaLocalSource:
         clock_now = context.clock()
         wanted = set(self._params.devices) if self._params.devices else None
         plan = _Plan()
+        unreachable = 0
         for device in devices:
             if wanted is not None and device.id not in wanted:
                 continue
@@ -285,24 +305,26 @@ class TuyaLocalSource:
                 continue
             address = self._address(device.id, announced, clock_now)
             if address is None:
-                plan.unreachable.append(device.id)
+                unreachable += 1
+                context.problem(f"device {device.id}: not on the LAN and has no override")
                 continue
             plan.targets[device.id] = self._target(
                 device, address, self._plan.targets.get(device.id)
             )
         for name, count in plan.unmapped.items():
             context.problem(f"no table for category {name!r}: {count} device(s) not written")
-        if not plan.targets and devices:
+        if devices and not plan.targets:
             context.problem(
-                f"no device can be read: {len(plan.unreachable)} not on the LAN, no override"
+                "no device can be read" + (f": {unreachable} not on the LAN" if unreachable else "")
             )
         self._plan = plan
         logger.info("Tuya local: %d device(s) to read", len(plan.targets))
+        return not plan.unmapped and bool(plan.targets or not devices)
 
     def _address(
         self, device_id: str, announced: dict[str, Announcement], now: float
     ) -> _Address | None:
-        """Where a device is reached: its override, else where the LAN last heard it."""
+        """Where a device is reached when the plan is made: its override, else the LAN."""
         override = self._params.overrides.get(device_id)
         if override is not None:
             return _Address(override.host, override.port, override.version or "")
@@ -343,7 +365,7 @@ class TuyaLocalSource:
         return [self._point(target, now_ms, dps)], now_ms
 
     def _point(self, target: _Target, time_ms: int, dps: dict[str, object]) -> Point:
-        """A device's sample as a point, with its integrated energy."""
+        """A device's sample as a point, with its integrated energy for a plug."""
         device = target.device
         fields: dict[str, FieldValue] = {}
         for dp, value in dps.items():
@@ -357,7 +379,7 @@ class TuyaLocalSource:
             name, typed = field_for(code, str(value), device.specs.get(code), frozenset())
             fields[name] = typed
         power = fields.get(POWER_FIELD)
-        if isinstance(power, float):
+        if device.category == PLUG_CATEGORY and isinstance(power, float):
             fields[ENERGY_FIELD] = target.integrator.step(time_ms, power)
         if device.name:
             fields["name"] = device.name

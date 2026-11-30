@@ -61,29 +61,35 @@ def parse_devices(body: dict[str, Any]) -> tuple[list[AccountDevice], int]:
 
 
 def _device(entry: Any) -> AccountDevice | None:
-    """One entry as a device, or None when it has no ID."""
+    """One entry as a device, or None when it has no ID. A field of the wrong type is an error."""
     if not isinstance(entry, dict) or not entry.get("id"):
         return None
-    status_range = entry.get("status_range") or {}
-    specs = (
-        parse_specification(list(status_range.values())) if isinstance(status_range, dict) else {}
-    )
-    strategy = entry.get("local_strategy") or {}
+    status_range = _mapping_of_mappings(entry.get("status_range") or {}, "status_range")
+    strategy = _mapping_of_mappings(entry.get("local_strategy") or {}, "local_strategy")
+    homes = entry.get("home_names") or []
+    if not isinstance(homes, list) or not all(isinstance(h, str) for h in homes):
+        raise TypeError("home_names is not a list of names")
     codes = {
         str(dp): str(item.get("status_code") or "")
         for dp, item in strategy.items()
-        if isinstance(item, dict) and item.get("status_code")
+        if item.get("status_code")
     }
-    homes = entry.get("home_names") or []
     return AccountDevice(
         id=str(entry["id"]),
         name=str(entry.get("name") or "").strip(),
         category=str(entry.get("category") or ""),
-        home=str(homes[0]) if homes else "",
+        home=homes[0] if homes else "",
         local_key=str(entry.get("local_key") or ""),
-        specs=specs,
+        specs=parse_specification(list(status_range.values())),
         codes_by_dp=codes,
     )
+
+
+def _mapping_of_mappings(value: Any, name: str) -> dict[str, dict[str, Any]]:
+    """The value as a mapping whose values are mappings; anything else is an error."""
+    if not isinstance(value, dict) or not all(isinstance(v, dict) for v in value.values()):
+        raise TypeError(f"{name} is not a mapping of objects")
+    return value
 
 
 async def fetch_devices(

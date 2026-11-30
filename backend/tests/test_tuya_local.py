@@ -90,7 +90,7 @@ class Plugs:
 
         async def read(self):
             if self._id not in plugs.answers:
-                raise PlugError(f"does not answer at {self._address}:{self._port}")
+                raise PlugError(f"does not answer at {self.address}:{self.port}")
             return dict(plugs.answers[self._id])
 
         from ingest_hub.adapters.tuya_local.plug import LocalPlug
@@ -363,7 +363,10 @@ async def test_a_device_with_no_route_is_reported_as_nothing_readable(tmp_path, 
     harness = Harness(tmp_path)
     await source.poll(harness.context)
     assert harness.points() == []
-    assert harness.problems == ["no device can be read: 1 not on the LAN, no override"]
+    assert harness.problems == [
+        f"device {PLUG}: not on the LAN and has no override",
+        "no device can be read: 1 not on the LAN",
+    ]
     assert harness.successes == 0
 
 
@@ -739,7 +742,10 @@ async def test_a_device_whose_announcement_goes_stale_mid_run_is_not_read(tmp_pa
     await source.poll(harness.context)
     await source.poll(harness.context)
     assert len(harness.points()) == 1
-    assert harness.problems == ["no device can be read: 1 not on the LAN, no override"]
+    assert harness.problems == [
+        f"device {PLUG}: not on the LAN and has no override",
+        "no device can be read: 1 not on the LAN",
+    ]
 
 
 def test_a_negative_power_reading_adds_no_energy():
@@ -801,3 +807,160 @@ async def test_a_category_without_power_is_read_without_an_energy_field(tmp_path
     [point] = harness.points("tuya_cs")
     assert "add_ele" not in point.fields and point.fields["switch_1"] is True
     assert harness.problems == []
+
+
+# --- the second review's findings -------------------------------------------
+
+
+async def test_poll_reports_failure_only_for_problems_that_fail_the_source(tmp_path, monkeypatch):
+    plugs = Plugs()
+    plugs.answers[PLUG] = {"19": 100}
+    source, _ = source_for(
+        tmp_path,
+        monkeypatch,
+        [service_device(PLUG)],
+        plugs,
+        lan={PLUG: {"ip": "192.0.2.5", "seen_at": NOW}},
+    )
+    harness = Harness(tmp_path)
+    assert await source.poll(harness.context) is True
+    assert harness.successes == 1
+
+    plugs.answers.clear()  # the only device stops answering: nothing answered, so the round fails
+    harness.now += 10
+    assert await source.poll(harness.context) is False
+    assert harness.successes == 1
+
+
+async def test_one_device_down_among_others_still_succeeds(tmp_path, monkeypatch):
+    plugs = Plugs()
+    plugs.answers[PLUG] = {"19": 100}
+    source, _ = source_for(
+        tmp_path,
+        monkeypatch,
+        [service_device(PLUG), service_device(OTHER)],
+        plugs,
+        lan={PLUG: {"ip": "192.0.2.5", "seen_at": NOW}, OTHER: {"ip": "192.0.2.6", "seen_at": NOW}},
+    )
+    harness = Harness(tmp_path)
+    assert await source.poll(harness.context) is True
+    assert harness.problems == [f"device {OTHER}: does not answer at 192.0.2.6:6668"]
+
+
+async def test_a_category_without_power_never_gets_an_energy_field_even_with_a_power_code(
+    tmp_path, monkeypatch
+):
+    plugs = Plugs()
+    plugs.answers[DEHUMIDIFIER] = {"19": 1467}
+    dehumidifier = service_device(DEHUMIDIFIER, category="cs")
+    source, _ = source_for(
+        tmp_path,
+        monkeypatch,
+        [dehumidifier],
+        plugs,
+        lan={DEHUMIDIFIER: {"ip": "192.0.2.7", "seen_at": NOW}},
+        categories=["cz", "cs"],
+    )
+    harness = Harness(tmp_path)
+    await source.poll(harness.context)
+    [point] = harness.points("tuya_cs")
+    assert point.fields["cur_power"] == pytest.approx(146.7)
+    assert "add_ele" not in point.fields
+
+
+async def test_reads_go_on_while_a_batch_is_refused_and_every_sample_is_delivered_in_order(
+    tmp_path, monkeypatch
+):
+    plugs = Plugs()
+    plugs.answers[PLUG] = {"19": 100}
+    source, _ = source_for(
+        tmp_path,
+        monkeypatch,
+        [service_device(PLUG)],
+        plugs,
+        lan={PLUG: {"ip": "192.0.2.5", "seen_at": NOW}},
+    )
+    harness = Harness(tmp_path)
+    accept = [False, False, False, True, True, True, True]
+    delivered: list[tuple[int, int]] = []
+
+    async def emit(points):
+        ok = accept.pop(0)
+        if ok:
+            delivered.extend((p.timestamp, len(p.fields)) for p in points if p.table == "tuya_cz")
+        return ok
+
+    harness.context._emit = emit
+    for _ in range(3):
+        assert await source.poll(harness.context) is False
+        harness.now += 10
+    assert await source.poll(harness.context) is True  # the three kept batches, then this one
+    times = [t for t, _ in delivered]
+    assert len(times) == 4 and times == sorted(times)
+    assert len(set(times)) == 4  # every sample once, none lost, none duplicated
+
+
+async def test_the_kept_batches_are_bounded(tmp_path, monkeypatch):
+    import ingest_hub.adapters.tuya_local.source as source_module
+
+    monkeypatch.setattr(source_module, "MAX_PENDING", 2)
+    plugs = Plugs()
+    plugs.answers[PLUG] = {"19": 100}
+    source, _ = source_for(
+        tmp_path,
+        monkeypatch,
+        [service_device(PLUG)],
+        plugs,
+        lan={PLUG: {"ip": "192.0.2.5", "seen_at": NOW}},
+    )
+    harness = Harness(tmp_path)
+
+    async def refuse(points):
+        return False
+
+    harness.context._emit = refuse
+    for _ in range(4):
+        await source.poll(harness.context)
+        harness.now += 10
+    assert len(source._pending) == 2
+    assert any("dropped" in p for p in harness.problems)
+
+
+async def test_a_device_that_moves_is_read_at_its_new_address_on_the_next_poll(
+    tmp_path, monkeypatch
+):
+    plugs = Plugs()
+    plugs.answers[PLUG] = {"19": 100}
+    source, _ = source_for(
+        tmp_path,
+        monkeypatch,
+        [service_device(PLUG)],
+        plugs,
+        lan={PLUG: {"ip": "192.0.2.5", "seen_at": NOW}},
+    )
+    harness = Harness(tmp_path)
+    await source.poll(harness.context)
+    assert source._plan.targets[PLUG].plug.address == "192.0.2.5"
+    write_lan(tmp_path / "lan.json", {PLUG: {"ip": "192.0.2.99", "seen_at": harness.now}})
+    await source.poll(harness.context)
+    assert source._plan.targets[PLUG].plug.address == "192.0.2.99"
+    assert len(harness.points()) == 2
+
+
+def test_an_oversized_announcement_time_is_dropped_not_fatal(tmp_path):
+    from ingest_hub.adapters.tuya_local.lan import read_announcements
+
+    write_lan(
+        tmp_path / "lan.json",
+        {PLUG: {"ip": "192.0.2.5", "seen_at": 10**400}, OTHER: {"ip": "192.0.2.6", "seen_at": NOW}},
+    )
+    assert set(read_announcements(tmp_path / "lan.json")) == {OTHER}
+
+
+def test_a_device_entry_with_a_home_that_is_not_a_list_is_malformed():
+    devices, malformed = parse_devices({"devices": [service_device(PLUG, home="Magoito")]})
+    assert devices[0].home == "Magoito"
+    devices, malformed = parse_devices(
+        {"devices": [{**service_device(OTHER), "home_names": "Magoito"}]}
+    )
+    assert devices == [] and malformed == 1

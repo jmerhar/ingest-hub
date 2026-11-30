@@ -48,7 +48,7 @@ def read_announcements(path: Path) -> dict[str, Announcement]:
                 version=str(entry.get("version") or ""),
                 seen_at=float(entry["seen_at"]),
             )
-        except KeyError, TypeError, ValueError:
+        except KeyError, TypeError, ValueError, OverflowError:
             continue
     return found
 
