@@ -775,3 +775,29 @@ def test_a_config_that_would_break_the_source_is_refused(tmp_path, values):
 def test_the_local_key_is_not_in_a_devices_repr():
     device = parse_devices({"devices": [service_device(PLUG, key="SECRET-KEY-VALUE")]})[0][0]
     assert "SECRET-KEY-VALUE" not in repr(device)
+
+
+async def test_a_category_without_power_is_read_without_an_energy_field(tmp_path, monkeypatch):
+    plugs = Plugs()
+    plugs.answers[DEHUMIDIFIER] = {"1": True, "18": 400}
+    dehumidifier = service_device(DEHUMIDIFIER, category="cs")
+    dehumidifier["status_range"] = {
+        "switch_1": {"code": "switch_1", "type": "Boolean", "values": "{}"}
+    }
+    dehumidifier["local_strategy"] = {
+        "1": {"status_code": "switch_1"},
+        "18": {"status_code": "cur_current"},
+    }
+    source, _ = source_for(
+        tmp_path,
+        monkeypatch,
+        [dehumidifier],
+        plugs,
+        lan={DEHUMIDIFIER: {"ip": "192.0.2.7", "seen_at": NOW}},
+        categories=["cz", "cs"],
+    )
+    harness = Harness(tmp_path)
+    await source.poll(harness.context)
+    [point] = harness.points("tuya_cs")
+    assert "add_ele" not in point.fields and point.fields["switch_1"] is True
+    assert harness.problems == []

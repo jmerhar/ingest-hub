@@ -43,6 +43,8 @@ COUNTER_FIELD = "counter_raw"
 #: The field the integrated energy is written to, in whole watt-hours, as the cloud source named it.
 ENERGY_FIELD = "add_ele"
 POWER_FIELD = "cur_power"
+#: The category of smart plugs, whose energy is integrated; other categories have no energy field.
+PLUG_CATEGORY = "cz"
 #: How long after a failed device-list fetch the next one is tried.
 RETRY_MS = 60_000
 #: Batches the destination refused, kept for the next polls. At one poll every 10 s this is about
@@ -102,6 +104,11 @@ class TuyaLocalParams(BaseModel):
         if any(not category.strip() for category in value):
             raise ValueError("a category cannot be empty")
         return value
+
+
+def _has_power(device: AccountDevice) -> bool:
+    """Whether the device reports power with a scale, which energy is integrated from."""
+    return POWER_FIELD in device.specs and POWER_FIELD in device.codes_by_dp.values()
 
 
 @dataclass
@@ -271,7 +278,7 @@ class TuyaLocalSource:
             if not device.local_key:
                 logger.info("Tuya local: device %s has no local key; not read", device.id)
                 continue
-            if POWER_FIELD not in device.specs or POWER_FIELD not in device.codes_by_dp.values():
+            if device.category == PLUG_CATEGORY and not _has_power(device):
                 context.problem(
                     f"device {device.id}: its specification has no {POWER_FIELD}; not read"
                 )
