@@ -20,6 +20,8 @@ dependencies = [
     "pydantic-settings>=2.15",
     # Time zones for TZ, which the slim base image may not carry.
     "tzdata>=2026.5",
+    # The local Tuya source's LAN protocol. Pinned: a release can change how devices are read.
+    "tinytuya==1.21.2",
 ]
 
 [project.optional-dependencies]

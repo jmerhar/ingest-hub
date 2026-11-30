@@ -18,6 +18,7 @@ from ingest_hub.adapters import (
     resmed,
     stays,
     tuya,
+    tuya_local,
     vaillant,
     zaptec,
 )
@@ -47,6 +48,7 @@ ADAPTERS: dict[str, Adapter] = {
     "resmed_sd": Adapter(resmed.ResmedParams, resmed.build),
     "stays": Adapter(stays.StaysParams, stays.build),
     "tuya": Adapter(tuya.TuyaParams, tuya.build),
+    "tuya_local": Adapter(tuya_local.TuyaLocalParams, tuya_local.build),
     "vaillant": Adapter(vaillant.VaillantParams, vaillant.build),
     "vaillant_export": Adapter(vaillant_export.VaillantExportParams, vaillant_export.build),
     "zaptec": Adapter(zaptec.ZaptecParams, zaptec.build),
