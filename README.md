@@ -105,6 +105,7 @@ progress trails by design (`{ heating = 6 }`), and `failing_minutes_by_source` t
 | Kind | Collects | How | Needs | Details |
 |---|---|---|---|---|
 | `tuya` | Tuya devices: smart plugs, dehumidifiers, … | polls each device's report log | a Tuya cloud project's keys | [Tuya](docs/sources/tuya.md) |
+| `tuya_local` | Tuya smart plugs on the LAN | reads each plug's data points every 10 s | the device service's keys login, and a discovery file | [Tuya (local)](docs/sources/tuya-local.md) |
 | `mqtt` | JSON messages on MQTT topics | subscribes to a broker | the broker, and its login if any | [MQTT](docs/sources/mqtt.md) |
 | `frank` | Frank Energie's market prices; with a customer's login, the contract's prices, billed usage, smart battery and heating results | polls | a Frank Energie login, for the account | [Frank Energie](docs/sources/frank.md) |
 | `vaillant` | a Vaillant heat pump's energy and live state | polls the myVAILLANT cloud within its request limit | a myVAILLANT login | [Vaillant](docs/sources/vaillant.md) |
