@@ -123,6 +123,7 @@ def assemble(
             read_urls(config.alerts.urls_file),
             sender or AppriseSender(),
             runtime.snapshot,
+            state_file=data_dir / "state" / "alerts-open.json",
         )
     names = ", ".join(spec.name for spec in built.specs)
     logger.info("ingest-hub %s collecting from %s", __version__, names)

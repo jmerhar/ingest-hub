@@ -19,7 +19,9 @@ check that finds new ones announces them, at most once per ``repeat_hours``.
 from __future__ import annotations
 
 import asyncio
+import json
 import logging
+import os
 import time
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
@@ -120,6 +122,23 @@ def _problems(
     return found
 
 
+def _load_open(path: Path | None) -> dict[tuple[str, str], _Open]:
+    """The open alerts saved by an earlier run; none when there is no file or it cannot be read."""
+    if path is None:
+        return {}
+    try:
+        entries = json.loads(path.read_text(encoding="utf-8"))
+        return {
+            (str(e["source"]), str(e["kind"])): _Open(str(e["detail"]), float(e["announced_at"]))
+            for e in entries
+        }
+    except FileNotFoundError:
+        return {}
+    except (OSError, ValueError, KeyError, TypeError) as error:
+        logger.error("cannot read %s (%s); starting with no open alerts", path, error)
+        return {}
+
+
 class AlertMonitor:
     """Turns status snapshots into notifications."""
 
@@ -132,6 +151,7 @@ class AlertMonitor:
         *,
         clock: Callable[[], float] = time.time,
         sleep: Callable[[float], Awaitable[None]] = asyncio.sleep,
+        state_file: Path | None = None,
     ) -> None:
         self._config = config
         self._urls = urls
@@ -139,7 +159,9 @@ class AlertMonitor:
         self._snapshot = snapshot
         self._clock = clock
         self._sleep = sleep
-        self._open: dict[tuple[str, str], _Open] = {}
+        #: Where the open alerts are kept, so a restart still knows what to clear.
+        self._state_file = state_file
+        self._open: dict[tuple[str, str], _Open] = _load_open(state_file)
         self._rejected: dict[str, int] = {}
         self._rejected_announced: dict[str, float] = {}
 
@@ -167,10 +189,30 @@ class AlertMonitor:
                 due = known is None or now - known.announced_at >= repeat
                 if due and await self._send(f"{name}: {kind}", f"{name} {detail}"):
                     self._open[key] = _Open(detail, now)
+                    self._save_open()
             for key in [k for k in self._open if k[0] == name and k[1] not in current]:
                 await self._send(f"{name}: {key[1]} cleared", f"{name} is fine again ({key[1]}).")
                 del self._open[key]
+                self._save_open()
             await self._check_rejections(name, int(source.get("batches_rejected") or 0), now)
+
+    def _save_open(self) -> None:
+        """Write the open alerts, replacing the file, so a restart can clear them."""
+        if self._state_file is None:
+            return
+        body = [
+            {
+                "source": source,
+                "kind": kind,
+                "detail": known.detail,
+                "announced_at": known.announced_at,
+            }
+            for (source, kind), known in sorted(self._open.items())
+        ]
+        self._state_file.parent.mkdir(parents=True, exist_ok=True)
+        temporary = self._state_file.with_name(f".{self._state_file.name}.tmp")
+        temporary.write_text(json.dumps(body, indent=1), encoding="utf-8")
+        os.replace(temporary, self._state_file)
 
     async def _check_rejections(self, name: str, total: int, now: float) -> None:
         """Announce batches the destination refused since the last check."""

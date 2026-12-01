@@ -230,3 +230,67 @@ async def test_a_source_can_have_its_own_stall_threshold():
     harness.sources = [healthy(progress={"dev-a": int((NOW - 7 * 3600) * 1000)})]
     await harness.monitor.check()
     assert harness.titles() == ["ingest-hub: plugs: stalled"]
+
+
+def _monitor(tmp_path, clock, sender, sources, state_file, **config):
+    settings = AlertsConfig.model_validate({"urls_file": "/x", **config})
+    return AlertMonitor(
+        settings,
+        ["json://example"],
+        sender,
+        lambda: {"started_at": NOW - 7200, "sources": sources},
+        clock=clock,
+        state_file=state_file,
+    )
+
+
+async def test_an_open_alert_survives_a_restart_and_is_cleared_after_it(tmp_path):
+    state = tmp_path / "state" / "alerts-open.json"
+    clock, sender = Clock(), Sender()
+    stalled = [
+        healthy(last_success=NOW - 3600, last_error="TuyaError: boom", last_error_at=NOW - 10)
+    ]
+    before = _monitor(tmp_path, clock, sender, stalled, state, failing_minutes=30)
+    await before.check()
+    assert "ingest-hub: plugs: failing" in [t for _, t, _ in sender.sent]
+    assert state.exists()
+
+    # The process restarts: a new monitor reads the saved open alerts and, once the source is
+    # fine, sends the recovery message the old one would have sent.
+    after = _monitor(tmp_path, clock, sender, [healthy()], state, failing_minutes=30)
+    await after.check()
+    titles = [t for _, t, _ in sender.sent]
+    assert "ingest-hub: plugs: failing cleared" in titles
+    assert "ingest-hub: plugs: stalled cleared" not in titles  # never announced, so never cleared
+    assert not state.read_text().strip() or state.read_text().strip() == "[]"
+
+
+async def test_a_restart_does_not_repeat_an_alert_that_is_still_open(tmp_path):
+    state = tmp_path / "alerts-open.json"
+    clock, sender = Clock(), Sender()
+    stalled = [
+        healthy(last_success=NOW - 3600, last_error="TuyaError: boom", last_error_at=NOW - 10)
+    ]
+    await _monitor(tmp_path, clock, sender, stalled, state, failing_minutes=30).check()
+    clock.now += 3600  # an hour later, still failing, within the repeat window
+    await _monitor(tmp_path, clock, sender, stalled, state, failing_minutes=30).check()
+    assert [t for _, t, _ in sender.sent].count("ingest-hub: plugs: failing") == 1
+
+
+async def test_a_damaged_state_file_starts_with_no_open_alerts(tmp_path, caplog):
+    state = tmp_path / "alerts-open.json"
+    state.write_text("{not json")
+    clock, sender = Clock(), Sender()
+    with caplog.at_level("ERROR"):
+        await _monitor(tmp_path, clock, sender, [healthy()], state).check()
+    assert "starting with no open alerts" in caplog.text
+    assert sender.sent == []
+
+
+async def test_without_a_state_file_nothing_is_written(tmp_path):
+    clock, sender = Clock(), Sender()
+    stalled = [
+        healthy(last_success=NOW - 3600, last_error="TuyaError: boom", last_error_at=NOW - 10)
+    ]
+    await _monitor(tmp_path, clock, sender, stalled, None, failing_minutes=30).check()
+    assert list(tmp_path.iterdir()) == []
