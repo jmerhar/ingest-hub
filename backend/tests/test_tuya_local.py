@@ -964,3 +964,21 @@ def test_a_device_entry_with_a_home_that_is_not_a_list_is_malformed():
         {"devices": [{**service_device(OTHER), "home_names": "Magoito"}]}
     )
     assert devices == [] and malformed == 1
+
+
+async def test_an_excluded_device_is_not_read_and_raises_no_problem(tmp_path, monkeypatch):
+    plugs = Plugs()
+    plugs.answers[PLUG] = {"19": 100}
+    plugs.answers[OTHER] = {"19": 100}
+    source, _ = source_for(
+        tmp_path,
+        monkeypatch,
+        [service_device(PLUG), service_device(OTHER)],
+        plugs,
+        lan={PLUG: {"ip": "192.0.2.5", "seen_at": NOW}, OTHER: {"ip": "192.0.2.6", "seen_at": NOW}},
+        exclude=[OTHER],
+    )
+    harness = Harness(tmp_path)
+    assert await source.poll(harness.context) is True
+    assert {dict(p.tags)["device_id"] for p in harness.points()} == {PLUG}
+    assert harness.problems == []

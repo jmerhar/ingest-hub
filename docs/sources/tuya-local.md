@@ -5,6 +5,9 @@ instead of the Tuya cloud. It takes the device list and each device's local key 
 tuya-local-key's keys login, `service_user_file` and `service_password_file`, and each device's
 address from the discovery file that tuya-discovery keeps up to date.
 
+Devices listed in `exclude` are not read and raise no problem; use it for a device that stays in the
+account but should not be read. Every other device in the account is read automatically.
+
 ## Where each device is reached
 
 - An `overrides` entry (device ID to `host`, `port` and optional `version`) wins: the device is

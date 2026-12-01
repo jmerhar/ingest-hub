@@ -91,6 +91,8 @@ class TuyaLocalParams(BaseModel):
     categories: list[str] = Field(default_factory=lambda: ["cz"], min_length=1)
     #: Only these device IDs; all devices when unset.
     devices: list[str] | None = Field(default=None, min_length=1)
+    #: Device IDs to leave out, such as a device that is kept in the account but not read.
+    exclude: list[str] = Field(default_factory=list)
     #: Device ID to its override, for devices not on the LAN.
     overrides: dict[str, Override] = Field(default_factory=dict)
     poll_seconds: float = Field(10, ge=1)
@@ -286,10 +288,13 @@ class TuyaLocalSource:
         announced = read_announcements(self._params.discovery_file)
         clock_now = context.clock()
         wanted = set(self._params.devices) if self._params.devices else None
+        excluded = set(self._params.exclude)
         plan = _Plan()
         unreachable = 0
         for device in devices:
             if wanted is not None and device.id not in wanted:
+                continue
+            if device.id in excluded:
                 continue
             if device.category not in self._params.categories:
                 key = device.category or "(none)"
