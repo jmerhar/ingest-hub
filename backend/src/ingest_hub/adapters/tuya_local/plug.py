@@ -45,7 +45,7 @@ class LocalPlug:
         return await asyncio.to_thread(self._read)
 
     def _read(self) -> dict[str, Any]:
-        # The version last known to work, or the announced one, is tried first; the others follow, so
+        # The version last known to work, or the announced one, is tried first, then the others, so
         # a device that changed version still answers.
         candidates = (
             (self.version,) + tuple(v for v in VERSIONS if v != self.version)
