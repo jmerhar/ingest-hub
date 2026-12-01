@@ -45,7 +45,13 @@ class LocalPlug:
         return await asyncio.to_thread(self._read)
 
     def _read(self) -> dict[str, Any]:
-        candidates = (self.version,) if self.version else VERSIONS
+        # The version last known to work, or the announced one, is tried first; the others follow, so
+        # a device that changed version still answers.
+        candidates = (
+            (self.version,) + tuple(v for v in VERSIONS if v != self.version)
+            if self.version
+            else VERSIONS
+        )
         for version in candidates:
             device = tinytuya.Device(
                 self._id, self.address, self._key, version=float(version), port=self.port

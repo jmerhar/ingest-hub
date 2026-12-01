@@ -433,13 +433,13 @@ async def test_a_plug_without_an_announced_version_tries_each_version_and_keeps_
     assert fake_tinytuya.tried == [3.4]  # the remembered version only
 
 
-async def test_a_plug_with_an_announced_version_is_asked_only_that_version(fake_tinytuya):
+async def test_a_plug_with_an_announced_version_tries_that_version_first(fake_tinytuya):
     from ingest_hub.adapters.tuya_local.plug import LocalPlug
 
     plug = LocalPlug(PLUG, "192.0.2.5", KEY, 16667, "3.5")
     with pytest.raises(PlugError) as error:
         await plug.read()
-    assert fake_tinytuya.tried == [3.5]
+    assert fake_tinytuya.tried == [3.5, 3.4, 3.3]
     assert "192.0.2.5:16667" in str(error.value) and KEY not in str(error.value)
 
 
