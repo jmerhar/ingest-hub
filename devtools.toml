@@ -10,12 +10,15 @@ files = [
   "bin/version.py",
   "bin/release.sh",
   "bin/github-release.sh",
+  "make/python.mk",
+  "bin/python-venv.sh",
+  "bin/check-python.py",
 ]
 coverage = true
 
 # Every check `make lint` runs.
 [lint]
-checks = ["shellcheck", "ruff", "version", "compose"]
+checks = ["shellcheck", "ruff", "version", "compose", "python"]
 ruff = "backend/.venv/bin/ruff"
 
 # Each combination of compose files that is run, validated by `make lint` and CI.
@@ -29,6 +32,10 @@ stacks = [
 [version]
 pyprojects = ["backend/pyproject.toml"]
 images = ["ghcr.io/jmerhar/ingest-hub"]
+
+[python]
+dockerfiles = ["Dockerfile"]
+pyprojects = ["backend/pyproject.toml"]
 
 [release]
 title = "ingest-hub"

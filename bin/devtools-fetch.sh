@@ -29,6 +29,7 @@
 #   COVERAGE_URL             URL of the coverage tooling's directory
 #   DEVTOOLS_FETCH_RETRIES   retries per file after a failed attempt (default 2)
 #   DEVTOOLS_FETCH_TIMEOUT   seconds one attempt may take (default 60)
+#   DEVTOOLS_BOOTSTRAP_PYTHON the version uv fetches to read devtools.toml, when no python3 can (default 3.14)
 #   CURL                     the curl command (default: curl)
 set -euo pipefail
 
@@ -48,11 +49,32 @@ die() {
 
 [ -f "$config" ] || die "no $config in $PWD; run this from the repository root"
 
+# The Python that reads devtools.toml: a python3 with tomllib (standard from Python 3.11), or else
+# the Python uv manages, so a machine with no Python installed can still fetch. The version is
+# DEVTOOLS_BOOTSTRAP_PYTHON.
+: "${DEVTOOLS_BOOTSTRAP_PYTHON:=3.14}"
+# Prints the command, or fails when neither is available.
+config_python() {
+  # -I here too: a module of the same name in the repository must not decide which Python is used.
+  if python3 -I -c 'import tomllib' >/dev/null 2>&1; then
+    echo python3
+  elif command -v uv >/dev/null 2>&1; then
+    echo "uv run --no-project --managed-python --python $DEVTOOLS_BOOTSTRAP_PYTHON -- python3"
+  else
+    return 1
+  fi
+}
+
 # Prints the [fetch] table as lines of `ref VALUE`, `file PATH` and `coverage`, after checking every
-# value, so nothing below has to parse TOML. tomllib is in the standard library from Python 3.11.
+# value, so nothing below has to parse TOML.
 read_config() {
+  local interpreter
+  interpreter=$(config_python) ||
+    die "needs Python 3.11 or newer to read $config, or uv to fetch one (https://docs.astral.sh/uv/)"
+  local -a python
+  read -ra python <<< "$interpreter"
   # -I so that a module in the repository cannot stand in for one from the standard library.
-  python3 -I - "$config" <<'PY'
+  "${python[@]}" -I - "$config" <<'PY'
 import re
 import sys
 
