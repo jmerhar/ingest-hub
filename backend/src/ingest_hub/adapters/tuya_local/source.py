@@ -200,7 +200,7 @@ class TuyaLocalSource:
             answered += 1
             device_points, latest = built
             points.extend(device_points)
-            progress.append(Progress(target.device.id, latest))
+            progress.append(Progress(target.device.id, latest, target.device.name or None))
         if points or progress:
             self._pending.append((points, progress))
         if len(self._pending) > MAX_PENDING:

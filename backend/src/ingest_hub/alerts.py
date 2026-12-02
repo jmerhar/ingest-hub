@@ -115,7 +115,9 @@ def _problems(
     }
     if behind:
         worst = max(behind.values())
-        streams = ", ".join(sorted(behind)[:5]) + (" …" if len(behind) > 5 else "")
+        labels = source.get("labels") or {}
+        names = sorted(labels.get(stream) or stream for stream in behind)
+        streams = ", ".join(names[:5]) + (" …" if len(names) > 5 else "")
         found["stalled"] = (
             f"{len(behind)} stream(s) not complete for the last {worst:.1f} h or more: {streams}"
         )

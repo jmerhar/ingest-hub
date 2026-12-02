@@ -132,6 +132,21 @@ async def test_a_backlog_and_stalled_progress_are_announced():
     assert stalled.endswith("dev-0, dev-1, dev-2, dev-3, dev-4 …")
 
 
+async def test_a_stalled_stream_is_named_by_its_label_when_it_has_one():
+    harness = Harness(progress_hours=3)
+    far = int((NOW - 5 * 3600) * 1000)
+    harness.sources = [
+        healthy(
+            progress={"dev-0": far, "dev-1": far},
+            labels={"dev-0": "Server plug"},
+        )
+    ]
+    await harness.monitor.check()
+    bodies = {title: body for _, title, body in harness.sender.sent}
+    stalled = bodies["ingest-hub: plugs: stalled"]
+    assert stalled.endswith("Server plug, dev-1")
+
+
 async def test_rejections_are_announced_once_per_repeat_window():
     harness = Harness(repeat_hours=6)
     await harness.monitor.check()  # the first look only records the count
