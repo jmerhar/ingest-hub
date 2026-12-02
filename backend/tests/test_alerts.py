@@ -6,7 +6,7 @@ import logging
 
 import pytest
 
-from ingest_hub.alerts import AlertMonitor, AlertsConfig, read_urls
+from ingest_hub.alerts import AlertMonitor, AlertsConfig, _Open, read_urls
 from ingest_hub.config import ConfigError
 
 NOW = 1_800_000_000.0
@@ -309,3 +309,14 @@ async def test_without_a_state_file_nothing_is_written(tmp_path):
     ]
     await _monitor(tmp_path, clock, sender, stalled, None, failing_minutes=30).check()
     assert list(tmp_path.iterdir()) == []
+
+
+async def test_an_alert_restored_after_a_restart_is_not_cleared_before_a_round_completes():
+    harness = Harness(progress_hours=3)
+    harness.monitor._open[("plugs", "stalled")] = _Open("1 stream(s) not complete", NOW - 3600)
+    harness.sources = [healthy(last_success=None, progress={})]
+    await harness.monitor.check()
+    assert "ingest-hub: plugs: stalled cleared" not in harness.titles()
+    harness.sources = [healthy(progress={"dev-0": int((NOW - 60) * 1000)})]
+    await harness.monitor.check()
+    assert "ingest-hub: plugs: stalled cleared" in harness.titles()
