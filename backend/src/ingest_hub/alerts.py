@@ -192,8 +192,9 @@ class AlertMonitor:
                 if due and await self._send(f"{name}: {kind}", f"{name} {detail}"):
                     self._open[key] = _Open(detail, now)
                     self._save_open()
-            # A source that has not completed a round since this process started reports no progress yet,
-            # so an alert restored from before a restart would look resolved. Only a completed round can clear one.
+            # Until a source completes a round after a restart it reports no progress, so an
+            # alert restored from before the restart would look resolved. Only a completed
+            # round clears one.
             completed_round = (source.get("last_success") or -1) >= started
             for key in [k for k in self._open if k[0] == name and k[1] not in current]:
                 if not completed_round:
