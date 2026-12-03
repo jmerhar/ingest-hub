@@ -18,12 +18,19 @@ A device that does not answer, or is not on the LAN, is reported once when it st
 again when it recovers; the source still succeeds while other devices answer. A refused batch is
 kept, reads continue, and the batches are offered again in order; progress moves only past delivered
 samples. The kept batches are bounded by ``MAX_PENDING``.
+
+Each device's delivered progress is kept in the state directory (``PROGRESS_FILE``). After a restart
+it is reported again once the device list has been fetched, for every device the source is still
+meant to read, so a device that is already down or off the LAN when the source starts still falls
+behind and raises a stall.
 """
 
 from __future__ import annotations
 
 import asyncio
+import json
 import logging
+import os
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -53,6 +60,8 @@ RETRY_MS = 60_000
 #: Batches the destination refused, kept for the next polls. At one poll every 10 s this is about
 #: 30 minutes of samples; beyond it the oldest are dropped and reported.
 MAX_PENDING = 200
+#: Each device's last delivered progress and name, in the state directory, kept across restarts.
+PROGRESS_FILE = "tuya-local-progress.json"
 
 
 class Override(BaseModel):
@@ -128,10 +137,15 @@ class _Target:
 
 @dataclass
 class _Plan:
-    """What one refresh found: the devices to read, and the categories with no table."""
+    """What one refresh found: the devices to read, and the categories with no table.
+
+    ``meant`` is every device the source is meant to read, by ID with its name, including those it
+    cannot reach yet; ``targets`` are the ones it can.
+    """
 
     targets: dict[str, _Target] = field(default_factory=dict)
     unmapped: dict[str, int] = field(default_factory=dict)
+    meant: dict[str, str] = field(default_factory=dict)
 
 
 @dataclass(frozen=True)
@@ -159,6 +173,10 @@ class TuyaLocalSource:
         self._next_refresh_ms = 0
         #: Batches the destination refused, oldest first, each with its progress.
         self._pending: list[tuple[list[Point], list[Progress]]] = []
+        #: Each device's delivered progress, read from the state directory on the first poll.
+        self._saved: dict[str, dict[str, object]] | None = None
+        #: Whether the saved progress has been reported since the start.
+        self._restored = False
 
     async def run(self, context: SourceContext) -> None:
         """Poll for ever, one poll every ``poll_seconds``."""
@@ -174,6 +192,8 @@ class TuyaLocalSource:
         ok = True
         if context.now_ms() >= self._next_refresh_ms:
             ok = await self.refresh(context) and ok
+        if not self._restored and self._plan.meant:
+            self._restore(context)
         now = context.now_ms()
         announced = read_announcements(self._params.discovery_file)
         readable: list[_Target] = []
@@ -217,14 +237,68 @@ class TuyaLocalSource:
         return ok
 
     async def _deliver(self, context: SourceContext) -> bool:
-        """Offer the kept batches in order, stopping at the first refused; True when all went."""
-        while self._pending:
-            points, progress = self._pending[0]
-            if not await context.emit(points, progress):
-                context.problem("a batch was refused; it is offered again on the next poll")
-                return False
-            self._pending.pop(0)
-        return True
+        """Offer the kept batches in order, stopping at the first refused; True when all went.
+        The progress of what went is saved."""
+        delivered: list[Progress] = []
+        try:
+            while self._pending:
+                points, progress = self._pending[0]
+                if not await context.emit(points, progress):
+                    context.problem("a batch was refused; it is offered again on the next poll")
+                    return False
+                self._pending.pop(0)
+                delivered.extend(progress)
+            return True
+        finally:
+            if delivered:
+                self._save_progress(context, delivered)
+
+    def _saved_progress(self, context: SourceContext) -> dict[str, dict[str, object]]:
+        """The progress saved before a restart, read once; empty when missing or unreadable."""
+        if self._saved is None:
+            path = context.state_dir / PROGRESS_FILE
+            try:
+                data = json.loads(path.read_text(encoding="utf-8"))
+            except FileNotFoundError:
+                data = {}
+            except (OSError, ValueError) as error:
+                logger.error("Tuya local: cannot read %s (%s); starting without it", path, error)
+                data = {}
+            if not isinstance(data, dict):
+                data = {}
+            self._saved = {k: v for k, v in data.items() if isinstance(v, dict)}
+        return self._saved
+
+    def _restore(self, context: SourceContext) -> None:
+        """Report the saved progress of every device the source is meant to read, reachable or
+        not, once after the start. A device it is no longer meant to read (left out, or gone from
+        the account) is not reported, so it cannot stall."""
+        saved = self._saved_progress(context)
+        restored = []
+        for device_id, current_name in self._plan.meant.items():
+            until = saved.get(device_id, {}).get("until")
+            if isinstance(until, int) and not isinstance(until, bool):
+                name = current_name or saved[device_id].get("name")
+                restored.append(Progress(device_id, until, name if isinstance(name, str) else None))
+        if restored:
+            context.restore_progress(restored)
+        self._restored = True
+
+    def _save_progress(self, context: SourceContext, delivered: list[Progress]) -> None:
+        """Record delivered progress, keeping only the devices the source is meant to read."""
+        saved = self._saved_progress(context)
+        for p in delivered:
+            saved[p.stream] = {"until": p.complete_until_ms, "name": p.label}
+        kept = {k: v for k, v in saved.items() if k in self._plan.meant}
+        self._saved = kept
+        path = context.state_dir / PROGRESS_FILE
+        try:
+            path.parent.mkdir(parents=True, exist_ok=True)
+            temporary = path.with_name(f".{path.name}.tmp")
+            temporary.write_text(json.dumps(kept, indent=2, sort_keys=True), encoding="utf-8")
+            os.replace(temporary, path)
+        except OSError as error:
+            logger.error("Tuya local: cannot write %s (%s)", path, error)
 
     def _current_address(
         self,
@@ -308,6 +382,7 @@ class TuyaLocalSource:
                     f"device {device.id}: its specification has no {POWER_FIELD}; not read"
                 )
                 continue
+            plan.meant[device.id] = device.name
             address = self._address(device.id, announced, clock_now)
             if address is None:
                 unreachable += 1

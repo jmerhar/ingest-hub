@@ -36,7 +36,10 @@ Two fields are specific to this source:
 - `counter_raw`: the plug's own energy counter as it reports it (data point 17), kept only for
   comparison; its unit is not established.
 
-Each device's progress (stream = device ID) is the time of its last sample.
+Each device's progress (stream = device ID) is the time of its last sample. It is kept in the
+state directory (`tuya-local-progress.json`) and reported again after a restart, once the device
+list is fetched, for every device the source is meant to read. A device that is already down or off
+the LAN when the source starts therefore still raises a stall.
 
 ## Problems
 

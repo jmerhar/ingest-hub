@@ -108,6 +108,7 @@ class Harness:
         self.batches: list[list] = []
         self.progress: list = []
         self.problems: list[str] = []
+        self.restored: list = []
         self.successes = 0
         self.now = NOW
 
@@ -122,6 +123,7 @@ class Harness:
             emit,
             on_success=self._success,
             on_problem=self.problems.append,
+            on_progress=self.restored.append,
             clock=lambda: self.now,
             sleep=_no_sleep,
         )
@@ -1022,3 +1024,134 @@ async def test_an_excluded_device_is_not_read_and_raises_no_problem(tmp_path, mo
     assert await source.poll(harness.context) is True
     assert {dict(p.tags)["device_id"] for p in harness.points()} == {PLUG}
     assert harness.problems == []
+
+
+# --- progress across restarts ------------------------------------------------
+
+
+def _progress_file(tmp_path: Path) -> Path:
+    from ingest_hub.adapters.tuya_local.source import PROGRESS_FILE
+
+    return tmp_path / PROGRESS_FILE
+
+
+async def test_a_device_down_at_a_restart_keeps_its_progress_so_it_can_stall(tmp_path, monkeypatch):
+    plugs = Plugs()
+    plugs.answers[PLUG] = {"19": 100}
+    lan = {PLUG: {"ip": "192.0.2.5", "seen_at": NOW}}
+    source, _ = source_for(tmp_path, monkeypatch, [service_device(PLUG)], plugs, lan=lan)
+    harness = Harness(tmp_path)
+    await source.poll(harness.context)
+    delivered = [p for p in harness.restored if p.stream == PLUG]
+    assert delivered, "the delivered progress is reported as usual"
+    until = delivered[-1].complete_until_ms
+    assert json.loads(_progress_file(tmp_path).read_text()) == {
+        PLUG: {"until": until, "name": f"device {PLUG[-2:]}"}
+    }
+
+    # A restart, with the plug down from the start.
+    del plugs.answers[PLUG]
+    restarted, _ = source_for(tmp_path, monkeypatch, [service_device(PLUG)], plugs, lan=lan)
+    after = Harness(tmp_path)
+    after.now = NOW + 600
+    await restarted.poll(after.context)
+    assert [(p.stream, p.complete_until_ms, p.label) for p in after.restored] == [
+        (PLUG, until, f"device {PLUG[-2:]}")
+    ]
+
+    await restarted.poll(after.context)
+    assert len(after.restored) == 1, "saved progress is reported once per start"
+
+
+async def test_saved_progress_waits_for_the_device_list_and_skips_devices_not_meant_to_be_read(
+    tmp_path, monkeypatch
+):
+    _progress_file(tmp_path).write_text(
+        json.dumps(
+            {
+                PLUG: {"until": 1_000, "name": "kept name"},
+                OTHER: {"until": 2_000, "name": "left out"},
+                DEHUMIDIFIER: {"until": 3_000, "name": "gone from the account"},
+            }
+        )
+    )
+    plugs = Plugs()
+    source, service = source_for(
+        tmp_path,
+        monkeypatch,
+        [service_device(PLUG, name=""), service_device(OTHER)],
+        plugs,
+        exclude=[OTHER],
+    )
+    service.fail = True
+    harness = Harness(tmp_path)
+    await source.poll(harness.context)
+    assert harness.restored == [], "nothing is reported before the device list is fetched"
+
+    service.fail = False
+    harness.now += 3600  # due for another refresh
+    await source.poll(harness.context)
+    # PLUG is off the LAN, so it is not read, but it is still meant to be: its progress returns.
+    assert [(p.stream, p.complete_until_ms, p.label) for p in harness.restored] == [
+        (PLUG, 1_000, "kept name")  # an unnamed device keeps the name it was saved with
+    ]
+
+
+@pytest.mark.parametrize(
+    "content",
+    [
+        "not json",
+        json.dumps(["a", "list"]),
+        json.dumps({PLUG: "not an entry"}),
+        json.dumps({PLUG: {"until": "soon"}}),
+        json.dumps({PLUG: {"until": True}}),
+    ],
+)
+async def test_unreadable_saved_progress_is_ignored(tmp_path, monkeypatch, content):
+    _progress_file(tmp_path).write_text(content)
+    plugs = Plugs()
+    source, _ = source_for(
+        tmp_path,
+        monkeypatch,
+        [service_device(PLUG)],
+        plugs,
+        lan={PLUG: {"ip": "192.0.2.5", "seen_at": NOW}},
+    )
+    harness = Harness(tmp_path)
+    await source.poll(harness.context)
+    assert harness.restored == []
+
+
+async def test_saved_progress_keeps_only_devices_meant_to_be_read(tmp_path, monkeypatch):
+    _progress_file(tmp_path).write_text(json.dumps({OTHER: {"until": 5, "name": "gone"}}))
+    plugs = Plugs()
+    plugs.answers[PLUG] = {"19": 100}
+    source, _ = source_for(
+        tmp_path,
+        monkeypatch,
+        [service_device(PLUG)],
+        plugs,
+        lan={PLUG: {"ip": "192.0.2.5", "seen_at": NOW}},
+    )
+    await source.poll(Harness(tmp_path).context)
+    assert list(json.loads(_progress_file(tmp_path).read_text())) == [PLUG]
+
+
+async def test_progress_that_cannot_be_saved_is_logged_and_reading_goes_on(
+    tmp_path, monkeypatch, caplog
+):
+    plugs = Plugs()
+    plugs.answers[PLUG] = {"19": 100}
+    source, _ = source_for(
+        tmp_path,
+        monkeypatch,
+        [service_device(PLUG)],
+        plugs,
+        lan={PLUG: {"ip": "192.0.2.5", "seen_at": NOW}},
+    )
+    _progress_file(tmp_path).mkdir()  # a directory where the file should be
+    harness = Harness(tmp_path)
+    await source.poll(harness.context)
+    await source.poll(harness.context)
+    assert "cannot write" in caplog.text and "cannot read" in caplog.text
+    assert len(harness.points()) == 2 and harness.successes == 2
