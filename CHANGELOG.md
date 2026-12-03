@@ -3,6 +3,44 @@
 Notable changes to ingest-hub. The format follows [Keep a Changelog](https://keepachangelog.com/),
 and versions follow [Semantic Versioning](https://semver.org/).
 
+## Unreleased
+
+### Added
+
+- A local Tuya source (`tuya_local`) reads the smart plugs over their LAN protocol every 10 s,
+  with the device list and local keys from tuya-local-key and each device's address from
+  tuya-discovery's file. It writes the same tables, tags and fields as the cloud source, with
+  energy integrated from the plug's power. `exclude` leaves out devices it should not read.
+- Tuya points carry a `home` tag with the name of the home their device is in.
+- A stays source reads a JSON feed of a holiday rental's bookings, one point per stay, marking
+  cancelled and moved stays.
+- The Frank Energie source writes Frank's public gas prices (`gas_table`) alongside its
+  electricity prices.
+- `failing_minutes_by_source` sets the failing-alert threshold per source, for sources that pause
+  on purpose after an error.
+
+### Fixed
+
+- A Frank usage day stays open until electricity has every hour and some usage, and every carrier
+  the site is supplied has its hours; gas may lack one hour, which Frank leaves out now and then.
+- A Home Connect event stream that drops after delivering is opened again instead of failing the
+  source.
+- Open alerts are kept across restarts, so a restart still sends the recovery message, and an alert
+  restored after a restart is cleared only after the source completes a round.
+- A stalled alert for Tuya streams names the devices instead of their IDs.
+- A local Tuya device that is already down or off the LAN when ingest-hub starts still raises a
+  stall, once it has delivered before: each device's delivered progress is kept in the state
+  directory and reported again after a restart.
+- A local Tuya read gives up after about 6.5 s on a device that does not answer, and at once on one
+  that refuses, without trying the other protocol versions.
+- The container runs ingest-hub under tini, so `docker stop` ends it as soon as its shutdown
+  completes instead of waiting for work left in a worker thread.
+
+### Changed
+
+- The backend and image run on Python 3.15; the version is declared once, in `.python-version`.
+- jigkit 0.22.0.
+
 ## 0.4.2 — 2026-11-16
 
 ### Fixed
