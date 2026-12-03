@@ -3,9 +3,12 @@
 A device answers on TCP 6668 at its address, or at the port an override names (for a device seen
 through a forwarded port). Its protocol version is the one the LAN announced when there is one;
 otherwise the versions are tried in the order evcc uses, 3.5, 3.4 and 3.3, and the first that
-answers is remembered for the device.
+answers is remembered for the device. A device that cannot be reached at all is not tried at the
+other versions, because the version only matters once a connection is open.
 
-TinyTuya is synchronous, so each read runs in a worker thread.
+TinyTuya is synchronous, so each read runs in a worker thread, which cannot be cancelled. Each read
+is bounded by short timeouts and a single retry, so a device that does not answer holds its thread
+for seconds rather than minutes, and a stopping process does not wait long for it.
 """
 
 from __future__ import annotations
@@ -20,6 +23,16 @@ import tinytuya
 VERSIONS = ("3.5", "3.4", "3.3")
 #: The port a device listens on at its own address.
 PORT = 6668
+#: Seconds to wait for a connection, and then for each reply. A device on the LAN answers well
+#: within a second; this leaves room for one reached through a forwarded port.
+TIMEOUT_SECONDS = 3.0
+#: Connection attempts per version, and the pause between them.
+CONNECT_ATTEMPTS = 2
+CONNECT_RETRY_DELAY_SECONDS = 0.5
+#: Times a request is sent again after a reply times out.
+SEND_RETRIES = 1
+#: TinyTuya's error codes for a connection that could not be opened: refused, or no answer.
+UNREACHABLE = frozenset({"901", "905"})
 
 
 class PlugError(Exception):
@@ -54,10 +67,20 @@ class LocalPlug:
         )
         for version in candidates:
             device = tinytuya.Device(
-                self._id, self.address, self._key, version=float(version), port=self.port
+                self._id,
+                self.address,
+                self._key,
+                version=float(version),
+                port=self.port,
+                connection_timeout=TIMEOUT_SECONDS,
+                connection_retry_limit=CONNECT_ATTEMPTS,
+                connection_retry_delay=CONNECT_RETRY_DELAY_SECONDS,
+                send_retry_limit=SEND_RETRIES,
             )
             reply = device.status()
             if isinstance(reply, Mapping) and isinstance(reply.get("dps"), Mapping):
                 self.version = version
                 return dict(reply["dps"])
+            if isinstance(reply, Mapping) and reply.get("Err") in UNREACHABLE:
+                raise PlugError(f"cannot be reached at {self.address}:{self.port}")
         raise PlugError(f"does not answer at {self.address}:{self.port}")

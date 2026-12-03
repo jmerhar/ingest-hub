@@ -19,6 +19,9 @@ account but should not be read. Every other device in the account is read automa
 A protocol version that is not announced or overridden is detected on first contact, trying 3.5,
 3.4 and 3.3 in that order, and remembered.
 
+A read waits 3 seconds for a connection and for each reply, and tries a connection twice. A device
+that cannot be reached is given up on after about 6.5 seconds without trying the other versions.
+
 ## Tables and fields
 
 Same as the cloud source (see [Tuya](tuya.md)): one table per category, `table_prefix` + category,

@@ -390,21 +390,25 @@ def test_the_adapter_is_registered_and_builds_with_its_secrets(tmp_path):
 
 
 class FakeTinyTuya:
-    """Stands in for tinytuya.Device: answers only at the given versions, recording each try."""
+    """Stands in for tinytuya.Device: answers only at the given versions, recording each try and
+    the connection options it was given. ``failure`` is the error every other version returns."""
 
     answers_at: tuple[float, ...] = ()
+    failure: dict = {"Error": "Failed to decrypt", "Err": "914"}
     tried: list[float] = []
+    options: list[dict] = []
 
-    def __init__(self, device_id, address, local_key, version, port):
+    def __init__(self, device_id, address, local_key, version, port, **options):
         self.version = version
         self.address = address
         self.port = port
+        FakeTinyTuya.options.append(options)
 
     def status(self):
         FakeTinyTuya.tried.append(self.version)
         if self.version in FakeTinyTuya.answers_at:
             return {"dps": {"19": 1467}}
-        return {"Error": "Failed to decrypt", "Err": "914"}
+        return FakeTinyTuya.failure
 
 
 @pytest.fixture
@@ -412,7 +416,9 @@ def fake_tinytuya(monkeypatch):
     import tinytuya
 
     FakeTinyTuya.tried = []
+    FakeTinyTuya.options = []
     FakeTinyTuya.answers_at = ()
+    FakeTinyTuya.failure = {"Error": "Failed to decrypt", "Err": "914"}
     monkeypatch.setattr(tinytuya, "Device", FakeTinyTuya)
     return FakeTinyTuya
 
@@ -449,6 +455,40 @@ async def test_a_plug_that_answers_no_version_is_reported_without_its_key(fake_t
     with pytest.raises(PlugError):
         await LocalPlug(PLUG, "192.0.2.5", KEY, 6668, "").read()
     assert fake_tinytuya.tried == [3.5, 3.4, 3.3]
+
+
+@pytest.mark.parametrize("code", ["901", "905"])
+async def test_a_plug_that_cannot_be_reached_is_not_tried_at_the_other_versions(
+    fake_tinytuya, code
+):
+    from ingest_hub.adapters.tuya_local.plug import LocalPlug
+
+    fake_tinytuya.failure = {"Error": "Network Error", "Err": code}
+    with pytest.raises(PlugError) as error:
+        await LocalPlug(PLUG, "192.0.2.5", KEY, 6668, "").read()
+    assert fake_tinytuya.tried == [3.5]
+    assert "cannot be reached at 192.0.2.5:6668" in str(error.value)
+    assert KEY not in str(error.value)
+
+
+async def test_every_read_is_bounded_by_short_timeouts_and_one_retry(fake_tinytuya):
+    from ingest_hub.adapters.tuya_local import plug as plug_module
+
+    with pytest.raises(PlugError):
+        await plug_module.LocalPlug(PLUG, "192.0.2.5", KEY, 6668, "").read()
+    assert len(fake_tinytuya.options) == 3
+    for options in fake_tinytuya.options:
+        assert options == {
+            "connection_timeout": plug_module.TIMEOUT_SECONDS,
+            "connection_retry_limit": plug_module.CONNECT_ATTEMPTS,
+            "connection_retry_delay": plug_module.CONNECT_RETRY_DELAY_SECONDS,
+            "send_retry_limit": plug_module.SEND_RETRIES,
+        }
+    worst = (
+        plug_module.CONNECT_ATTEMPTS * plug_module.TIMEOUT_SECONDS
+        + (plug_module.CONNECT_ATTEMPTS - 1) * plug_module.CONNECT_RETRY_DELAY_SECONDS
+    )
+    assert worst <= 10  # an unreachable device frees its thread within one poll interval
 
 
 def test_the_service_answers_that_are_not_a_device_list_are_errors():
