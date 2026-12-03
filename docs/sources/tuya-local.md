@@ -37,9 +37,11 @@ Two fields are specific to this source:
   comparison; its unit is not established.
 
 Each device's progress (stream = device ID) is the time of its last sample. It is kept in the
-state directory (`tuya-local-progress.json`) and reported again after a restart, once the device
-list is fetched, for every device the source is meant to read. A device that is already down or off
-the LAN when the source starts therefore still raises a stall.
+state directory (`tuya-local-progress.json`, written when a device's progress has moved a minute)
+and reported again after a restart, at the end of the first poll that has the device list, for
+every device that delivered before and is still meant to be read. A device that is already down or
+off the LAN when the source starts therefore still raises a stall; one that has never delivered
+cannot. An unreadable file is set aside as `tuya-local-progress.json.unreadable`.
 
 ## Problems
 

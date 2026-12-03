@@ -19,15 +19,16 @@ again when it recovers; the source still succeeds while other devices answer. A 
 kept, reads continue, and the batches are offered again in order; progress moves only past delivered
 samples. The kept batches are bounded by ``MAX_PENDING``.
 
-Each device's delivered progress is kept in the state directory (``PROGRESS_FILE``). After a restart
-it is reported again once the device list has been fetched, for every device the source is still
-meant to read, so a device that is already down or off the LAN when the source starts still falls
-behind and raises a stall.
+Each device's delivered progress is kept in the state directory (``PROGRESS_FILE``), written at most
+every ``SAVE_EVERY_MS``. After a restart it is reported again at the end of the first poll that has
+the device list, for every device that delivered before and is still meant to read, so one that is
+already down or off the LAN when the source starts still falls behind and raises a stall.
 """
 
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import json
 import logging
 import os
@@ -62,6 +63,9 @@ RETRY_MS = 60_000
 MAX_PENDING = 200
 #: Each device's last delivered progress and name, in the state directory, kept across restarts.
 PROGRESS_FILE = "tuya-local-progress.json"
+#: How far a device's delivered progress moves before the file is written again. A restart loses at
+#: most this much, far below any stall threshold.
+SAVE_EVERY_MS = 60_000
 
 
 class Override(BaseModel):
@@ -175,6 +179,8 @@ class TuyaLocalSource:
         self._pending: list[tuple[list[Point], list[Progress]]] = []
         #: Each device's delivered progress, read from the state directory on the first poll.
         self._saved: dict[str, dict[str, object]] | None = None
+        #: The progress as it was in the file at the start: what is restored, kept until then.
+        self._at_start: dict[str, dict[str, object]] = {}
         #: Whether the saved progress has been reported since the start.
         self._restored = False
 
@@ -192,8 +198,6 @@ class TuyaLocalSource:
         ok = True
         if context.now_ms() >= self._next_refresh_ms:
             ok = await self.refresh(context) and ok
-        if not self._restored and self._plan.meant:
-            self._restore(context)
         now = context.now_ms()
         announced = read_announcements(self._params.discovery_file)
         readable: list[_Target] = []
@@ -230,6 +234,10 @@ class TuyaLocalSource:
             )
             ok = False
         ok = await self._deliver(context) and ok
+        # After delivery, so the devices that answered already show this poll's progress: restored
+        # before it, every device would look as far behind as the downtime while the reads run.
+        if not self._restored and self._plan.meant:
+            self._restore(context)
         if self._plan.targets and answered == 0:
             ok = False
         if ok:
@@ -254,7 +262,8 @@ class TuyaLocalSource:
                 self._save_progress(context, delivered)
 
     def _saved_progress(self, context: SourceContext) -> dict[str, dict[str, object]]:
-        """The progress saved before a restart, read once; empty when missing or unreadable."""
+        """The progress saved before a restart, read once; empty when missing or unreadable. An
+        unreadable file is set aside as ``<name>.unreadable`` rather than overwritten."""
         if self._saved is None:
             path = context.state_dir / PROGRESS_FILE
             try:
@@ -263,42 +272,67 @@ class TuyaLocalSource:
                 data = {}
             except (OSError, ValueError) as error:
                 logger.error("Tuya local: cannot read %s (%s); starting without it", path, error)
+                with contextlib.suppress(OSError):
+                    path.replace(path.with_name(path.name + ".unreadable"))
                 data = {}
             if not isinstance(data, dict):
                 data = {}
             self._saved = {k: v for k, v in data.items() if isinstance(v, dict)}
+            self._at_start = {k: dict(v) for k, v in self._saved.items()}
         return self._saved
 
     def _restore(self, context: SourceContext) -> None:
         """Report the saved progress of every device the source is meant to read, reachable or
         not, once after the start. A device it is no longer meant to read (left out, or gone from
-        the account) is not reported, so it cannot stall."""
-        saved = self._saved_progress(context)
+        the account) is not reported, so it cannot stall. A time in the future is taken as now,
+        since progress only moves forward and would otherwise hide a stall until then."""
+        self._saved_progress(context)
+        saved, self._at_start = self._at_start, {}
+        now = context.now_ms()
         restored = []
         for device_id, current_name in self._plan.meant.items():
             until = saved.get(device_id, {}).get("until")
             if isinstance(until, int) and not isinstance(until, bool):
                 name = current_name or saved[device_id].get("name")
-                restored.append(Progress(device_id, until, name if isinstance(name, str) else None))
+                label = name if isinstance(name, str) else None
+                restored.append(Progress(device_id, min(until, now), label))
         if restored:
             context.restore_progress(restored)
         self._restored = True
 
     def _save_progress(self, context: SourceContext, delivered: list[Progress]) -> None:
-        """Record delivered progress, keeping only the devices the source is meant to read."""
+        """Record delivered progress, writing the file when a device is new to it or has moved
+        ``SAVE_EVERY_MS`` since it was written. Entries are never dropped here: one refresh that
+        leaves a device out (a missing key, a brief gap in the service's list) must not erase what
+        is restored after a restart; ``_restore`` decides which devices are reported."""
         saved = self._saved_progress(context)
+        due = False
         for p in delivered:
-            saved[p.stream] = {"until": p.complete_until_ms, "name": p.label}
-        kept = {k: v for k, v in saved.items() if k in self._plan.meant}
-        self._saved = kept
-        path = context.state_dir / PROGRESS_FILE
+            entry = saved.get(p.stream)
+            written = entry.get("until") if entry else None
+            if not isinstance(written, int) or p.complete_until_ms - written >= SAVE_EVERY_MS:
+                due = True
+            name = p.label or (entry.get("name") if entry else None)
+            saved[p.stream] = {"until": p.complete_until_ms, "name": name}
+        if due:
+            self._write_progress(context.state_dir / PROGRESS_FILE, saved)
+
+    @staticmethod
+    def _write_progress(path: Path, saved: dict[str, dict[str, object]]) -> None:
+        """Replace the file with ``saved``, synced before the rename so a power cut leaves either
+        the old file or the new one."""
+        temporary = path.with_name(f".{path.name}.tmp")
         try:
             path.parent.mkdir(parents=True, exist_ok=True)
-            temporary = path.with_name(f".{path.name}.tmp")
-            temporary.write_text(json.dumps(kept, indent=2, sort_keys=True), encoding="utf-8")
+            with temporary.open("w", encoding="utf-8") as stream:
+                json.dump(saved, stream, indent=2, sort_keys=True)
+                stream.flush()
+                os.fsync(stream.fileno())
             os.replace(temporary, path)
         except OSError as error:
             logger.error("Tuya local: cannot write %s (%s)", path, error)
+            with contextlib.suppress(OSError):
+                temporary.unlink()
 
     def _current_address(
         self,
