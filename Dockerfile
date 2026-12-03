@@ -9,6 +9,14 @@ ENV PYTHONUNBUFFERED=1 \
     # The status page and /health; the compose file decides whether the host publishes it.
     WEB_PORT=8000
 
+# tini runs as PID 1 and ingest-hub as its child. After a clean shutdown, uvicorn raises the stop
+# signal again to end the process, and the kernel ignores that for PID 1; Python then waits for any
+# job still in a worker thread (a plug read, a notification), and Docker kills the container when
+# its stop timeout runs out.
+RUN apt-get update \
+    && apt-get install -y --no-install-recommends tini \
+    && rm -rf /var/lib/apt/lists/*
+
 WORKDIR /app
 COPY backend/pyproject.toml ./
 COPY backend/src ./src
@@ -27,5 +35,5 @@ USER 1000:1000
 EXPOSE 8000
 HEALTHCHECK --interval=60s --timeout=10s --start-period=60s --retries=3 \
     CMD ["python", "-m", "ingest_hub.healthcheck"]
-ENTRYPOINT ["ingest-hub"]
+ENTRYPOINT ["tini", "--", "ingest-hub"]
 CMD ["run"]
