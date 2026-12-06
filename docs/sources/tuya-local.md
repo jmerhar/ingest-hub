@@ -14,7 +14,8 @@ account but should not be read. Every other device in the account is read automa
   read there. Use it for a device behind a forwarded port, which discovery cannot see.
 - Otherwise the discovery file's address, if the device was heard within `lan_stale_minutes`
   (30 by default). Its announced protocol version is used first.
-- Otherwise the device is skipped, and only logged.
+- Otherwise the device is skipped and reported, and looked for in the discovery file on every
+  poll: it is read as soon as the file places it, without waiting for the next refresh.
 
 A protocol version that is not announced or overridden is detected on first contact, trying 3.5,
 3.4 and 3.3 in that order, and remembered.

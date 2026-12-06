@@ -14,10 +14,12 @@ at most one watt-hour per device.
 
 Some problems fail the source, so the failing alert names them: a category with no table, a device
 list that cannot be fetched, a batch the destination refuses, and a poll in which no device answers.
-A device that does not answer, or is not on the LAN, is reported once when it starts failing and
-again when it recovers; the source still succeeds while other devices answer. A refused batch is
-kept, reads continue, and the batches are offered again in order; progress moves only past delivered
-samples. The kept batches are bounded by ``MAX_PENDING``.
+A device not on the LAN when the list is fetched is looked for in the discovery file on every poll,
+and read as soon as it appears there. A device that does not answer, or is not on the LAN, is
+reported once when it starts failing and again when it recovers; the source still succeeds while
+other devices answer. A refused batch is kept, reads continue, and the batches are offered again in
+order; progress moves only past delivered samples. The kept batches are bounded by
+``MAX_PENDING``.
 
 Each device's delivered progress is kept in the state directory (``PROGRESS_FILE``), written at most
 every ``SAVE_EVERY_MS``. After a restart it is reported again at the end of the first poll that has
@@ -144,12 +146,14 @@ class _Plan:
     """What one refresh found: the devices to read, and the categories with no table.
 
     ``meant`` is every device the source is meant to read, by ID with its name, including those it
-    cannot reach yet; ``targets`` are the ones it can.
+    cannot reach yet; ``targets`` are the ones it can. ``waiting`` are the ones with no address yet,
+    each with the target it had before, looked for in the discovery file on every poll.
     """
 
     targets: dict[str, _Target] = field(default_factory=dict)
     unmapped: dict[str, int] = field(default_factory=dict)
     meant: dict[str, str] = field(default_factory=dict)
+    waiting: dict[str, tuple[AccountDevice, _Target | None]] = field(default_factory=dict)
 
 
 @dataclass(frozen=True)
@@ -200,6 +204,7 @@ class TuyaLocalSource:
             ok = await self.refresh(context) and ok
         now = context.now_ms()
         announced = read_announcements(self._params.discovery_file)
+        self._place_waiting(announced, context.clock())
         readable: list[_Target] = []
         for target in self._plan.targets.values():
             address = self._current_address(context, target, announced, now)
@@ -421,10 +426,9 @@ class TuyaLocalSource:
             if address is None:
                 unreachable += 1
                 context.problem(f"device {device.id}: not on the LAN and has no override")
+                plan.waiting[device.id] = (device, self._previous(device.id))
                 continue
-            plan.targets[device.id] = self._target(
-                device, address, self._plan.targets.get(device.id)
-            )
+            plan.targets[device.id] = self._target(device, address, self._previous(device.id))
         for name, count in plan.unmapped.items():
             context.problem(f"no table for category {name!r}: {count} device(s) not written")
         if devices and not plan.targets:
@@ -434,6 +438,24 @@ class TuyaLocalSource:
         self._plan = plan
         logger.info("Tuya local: %d device(s) to read", len(plan.targets))
         return not plan.unmapped and bool(plan.targets or not devices)
+
+    def _previous(self, device_id: str) -> _Target | None:
+        """The device's target from the plan before, whether it was read or waiting."""
+        if device_id in self._plan.targets:
+            return self._plan.targets[device_id]
+        return self._plan.waiting.get(device_id, (None, None))[1]
+
+    def _place_waiting(self, announced: dict[str, Announcement], now: float) -> None:
+        """Start reading each waiting device that the discovery file now places, without waiting
+        for the next refresh: after a long downtime the file is rewritten after the first refresh,
+        which would otherwise leave every device unread until the one after."""
+        for device_id, (device, previous) in list(self._plan.waiting.items()):
+            address = self._address(device_id, announced, now)
+            if address is None:
+                continue
+            del self._plan.waiting[device_id]
+            self._plan.targets[device_id] = self._target(device, address, previous)
+            logger.info("Tuya local: device %s is on the LAN at %s", device_id, address.host)
 
     def _address(
         self, device_id: str, announced: dict[str, Announcement], now: float

@@ -64,8 +64,10 @@ class Service:
     def __init__(self, devices: list[dict]) -> None:
         self.devices = devices
         self.fail = False
+        self.calls: list[str] = []
 
     async def get(self, url, auth=None, timeout=None):
+        self.calls.append(url)
         if self.fail:
             raise httpx2.ConnectError("refused")
         service = self
@@ -1316,3 +1318,64 @@ async def test_progress_that_cannot_be_written_is_logged_and_leaves_no_temporary
     assert "cannot write" in caplog.text
     assert not list(tmp_path.glob(".*.tmp")) and not _progress_file(tmp_path).exists()
     assert len(harness.points()) == 1 and harness.successes == 1
+
+
+# --- devices that reach the LAN between refreshes ---------------------------
+
+
+async def test_a_device_off_the_lan_at_a_refresh_is_read_once_discovery_places_it(
+    tmp_path, monkeypatch
+):
+    plugs = Plugs()
+    plugs.answers[PLUG] = {"19": 100}
+    source, service = source_for(tmp_path, monkeypatch, [service_device(PLUG)], plugs, lan={})
+    harness = Harness(tmp_path)
+    await source.poll(harness.context)
+    assert harness.points() == []
+
+    # The discovery file places it 30 s later, long before the next refresh.
+    harness.now += 30
+    write_lan(tmp_path / "lan.json", {PLUG: {"ip": "192.0.2.5", "seen_at": harness.now}})
+    await source.poll(harness.context)
+    assert len(harness.points()) == 1
+    assert len(service.calls) == 1, "placed from the file, without fetching the list again"
+
+
+async def test_a_device_that_stays_off_the_lan_is_looked_for_quietly(tmp_path, monkeypatch):
+    plugs = Plugs()
+    plugs.answers[PLUG] = {"19": 100}
+    source, _ = source_for(
+        tmp_path,
+        monkeypatch,
+        [service_device(PLUG), service_device(OTHER)],
+        plugs,
+        lan={PLUG: {"ip": "192.0.2.5", "seen_at": NOW}},
+    )
+    harness = Harness(tmp_path)
+    for _ in range(5):
+        await source.poll(harness.context)
+        harness.now += 10
+    off_lan = [p for p in harness.problems if OTHER in p]
+    assert off_lan == [f"device {OTHER}: not on the LAN and has no override"]
+    assert {dict(p.tags)["device_id"] for p in harness.points()} == {PLUG}
+
+
+async def test_a_device_that_leaves_and_returns_keeps_its_carried_energy(tmp_path, monkeypatch):
+    plugs = Plugs()
+    plugs.answers[PLUG] = {"19": 100}
+    lan = {PLUG: {"ip": "192.0.2.5", "seen_at": NOW}}
+    source, _ = source_for(tmp_path, monkeypatch, [service_device(PLUG)], plugs, lan=lan)
+    harness = Harness(tmp_path)
+    await source.poll(harness.context)
+    integrator = source._plan.targets[PLUG].integrator
+
+    # Off the LAN for two refreshes, back in the file a minute after the second.
+    write_lan(tmp_path / "lan.json", {})
+    for _ in range(2):
+        harness.now += 3600
+        await source.poll(harness.context)
+        assert PLUG not in source._plan.targets
+    harness.now += 60
+    write_lan(tmp_path / "lan.json", {PLUG: {"ip": "192.0.2.5", "seen_at": harness.now}})
+    await source.poll(harness.context)
+    assert source._plan.targets[PLUG].integrator is integrator

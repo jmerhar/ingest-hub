@@ -3,6 +3,14 @@
 Notable changes to ingest-hub. The format follows [Keep a Changelog](https://keepachangelog.com/),
 and versions follow [Semantic Versioning](https://semver.org/).
 
+## Unreleased
+
+### Fixed
+
+- A local Tuya device that is not on the LAN when the device list is fetched is read as soon as the
+  discovery file places it, instead of waiting up to `refresh_minutes` for the next refresh. After a
+  downtime longer than `lan_stale_minutes` this left every device unread for that long.
+
 ## 0.5.0 — 2026-12-03
 
 ### Added
