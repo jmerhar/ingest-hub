@@ -5,6 +5,7 @@ A map is a TOML file::
     description = "..."
     table_prefix = "alphaess_"
     function = 3          # 3: holding registers, 4: input registers
+    word_order = "big"    # 32-bit values: "big" (high word first) or "little" (low word first)
     max_read = 100        # registers per request
     max_gap = 8           # unused registers a request may span to join two neighbours
 
@@ -15,7 +16,7 @@ A map is a TOML file::
     table = "battery"
     name = "soc"
     address = 0x0102
-    type = "u16"          # u16, s16, u32, s32 (big-endian words), str (ASCII), hex (hex digits)
+    type = "u16"          # u16, s16, u32, s32, f32 (IEEE float), str (ASCII), hex (hex digits)
     length = 1            # registers, for str and hex
     scale = 0.1
     offset = 0            # value = raw * scale - offset
@@ -40,7 +41,9 @@ A map is a TOML file::
 
 A number is an integer when its scale is 1 and its offset 0 and the map does not set
 ``as_float``, else a float, so a field's type is fixed by the map and never changes between
-readings; ``as_float`` keeps a field a float when its scale becomes 1.
+readings; ``as_float`` keeps a field a float when its scale becomes 1. An ``f32`` is always a float,
+written as the shortest decimal that is the same 32-bit float; one that is not a finite number is
+left out.
 
 ``skip_zero`` suits running totals, such as lifetime energy counters: some devices answer zero for
 them while their meter is briefly out of reach or around a daily rollover, and a stored zero
@@ -49,6 +52,7 @@ would read as the counter dropping to nothing and climbing back.
 
 from __future__ import annotations
 
+import math
 import struct
 import tomllib
 from dataclasses import dataclass
@@ -62,7 +66,13 @@ from pydantic import BaseModel, ConfigDict, Field, model_validator
 from ingest_hub.adapters.modbus.client import MAX_REGISTERS
 
 NAME = r"^[a-z_][a-z0-9_]*$"
-WORD_TYPES = {"u16": (">H", 1), "s16": (">h", 1), "u32": (">I", 2), "s32": (">i", 2)}
+WORD_TYPES = {
+    "u16": (">H", 1),
+    "s16": (">h", 1),
+    "u32": (">I", 2),
+    "s32": (">i", 2),
+    "f32": (">f", 2),
+}
 BYTE_TYPES = {"u8": ">B", "u16": ">H", "s16": ">h", "u32": ">I", "s32": ">i"}
 
 
@@ -98,9 +108,11 @@ class Register(_Value):
 
     table: str = Field(pattern=NAME)
     address: int = Field(ge=0, le=0xFFFF)
-    type: Literal["u16", "s16", "u32", "s32", "str", "hex"] = "u16"
+    type: Literal["u16", "s16", "u32", "s32", "f32", "str", "hex"] = "u16"
     length: int = Field(1, ge=1, le=MAX_REGISTERS)
     function: Literal[3, 4] | None = None
+    #: The order of a 32-bit value's two registers; the map's ``word_order`` when unset.
+    word_order: Literal["big", "little"] | None = None
 
     @property
     def size(self) -> int:
@@ -114,8 +126,13 @@ class Register(_Value):
             return _text(data)
         if self.type == "hex":
             return data.hex()
-        fmt, _ = WORD_TYPES[self.type]
-        return self.number(struct.unpack(fmt, data)[0])
+        fmt, size = WORD_TYPES[self.type]
+        if size == 2 and self.word_order == "little":
+            data = struct.pack(">2H", words[1], words[0])
+        raw = struct.unpack(fmt, data)[0]
+        if self.type == "f32":
+            return _float(raw, self)
+        return self.number(raw)
 
 
 class RepeatField(_Value):
@@ -189,6 +206,7 @@ class RegisterMap(BaseModel):
     description: str = ""
     table_prefix: str = Field("", pattern=r"^([A-Za-z_][A-Za-z0-9_]*)?$")
     function: Literal[3, 4] = 3
+    word_order: Literal["big", "little"] = "big"
     max_read: int = Field(100, ge=1, le=MAX_REGISTERS)
     max_gap: int = Field(8, ge=0)
     tables: dict[str, TableOptions] = {}
@@ -199,6 +217,8 @@ class RegisterMap(BaseModel):
     def _check(self) -> RegisterMap:
         seen: set[tuple[str, str]] = set()
         for r in self.registers:
+            if r.word_order is None:
+                r.word_order = self.word_order
             if (r.table, r.name) in seen:
                 raise ValueError(f"{r.table}.{r.name} is defined twice")
             seen.add((r.table, r.name))
@@ -275,6 +295,24 @@ def bundled_maps() -> list[str]:
     return sorted(
         p.name.removesuffix(".toml") for p in folder.iterdir() if p.name.endswith(".toml")
     )
+
+
+def _float(raw: float, value: _Value) -> float | None:
+    """A 32-bit float as the shortest decimal that is still the same 32-bit float, so 236.904 is
+    not stored as 236.90400695800781, then scaled; None when it is not a finite number, or a zero
+    the map skips."""
+    if not math.isfinite(raw) or (raw == 0 and value.skip_zero):
+        return None
+    packed = struct.pack(">f", raw)
+    shortest = next(
+        text
+        for digits in range(6, 10)
+        if struct.pack(">f", float(text := f"{raw:.{digits}g}")) == packed
+    )
+    number = float(shortest)
+    if value.scale == 1 and value.offset == 0:
+        return number
+    return round(number * value.scale - value.offset, 9)
 
 
 def _text(data: bytes) -> str | None:

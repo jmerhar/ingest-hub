@@ -1,0 +1,228 @@
+# Shelly Pro 3EM, a three-phase energy meter, over Modbus TCP (port 502, unit 1).
+#
+# Input registers, from Shelly's EM and EMData component documentation
+# (shelly-api-docs.shelly.cloud, gen2 ComponentsAndServices). The documentation lists the addresses
+# with 30000 added (31000, 31160); the device answers at 1000 and 1160. Values are 32-bit floats
+# with the low word first. Modbus TCP is switched on with Modbus.SetConfig (enable = true).
+#
+# Tables and fields follow the names the device uses in its own status (EM.GetStatus and
+# EMData.GetStatus), so the tables match ones written from its MQTT status messages:
+# em (per-phase and total power, current and voltage) and emdata (energy counters in Wh).
+#
+# The energy counters are the "perpetual" ones, which match EMData.GetStatus; the registers the
+# documentation calls each phase's total active energy (1170, 1190, 1210) read near zero. Neutral
+# current (1007) is left out: the device reports none without a neutral current sensor.
+# The counters are 32-bit floats, which resolve about 0.25 Wh at 2 MWh and 2 Wh at 16 MWh.
+
+description = "Shelly Pro 3EM energy meter"
+table_prefix = "shelly_"
+function = 4
+word_order = "little"
+max_read = 100
+max_gap = 20
+
+[tables.emdata]
+every_seconds = 60
+
+[[registers]]
+table = "em"
+name = "total_current"
+address = 1011
+type = "f32"
+unit = "A"
+
+[[registers]]
+table = "em"
+name = "total_act_power"
+address = 1013
+type = "f32"
+unit = "W"
+
+[[registers]]
+table = "em"
+name = "total_aprt_power"
+address = 1015
+type = "f32"
+unit = "VA"
+
+[[registers]]
+table = "em"
+name = "a_voltage"
+address = 1020
+type = "f32"
+unit = "V"
+
+[[registers]]
+table = "em"
+name = "a_current"
+address = 1022
+type = "f32"
+unit = "A"
+
+[[registers]]
+table = "em"
+name = "a_act_power"
+address = 1024
+type = "f32"
+unit = "W"
+
+[[registers]]
+table = "em"
+name = "a_aprt_power"
+address = 1026
+type = "f32"
+unit = "VA"
+
+[[registers]]
+table = "em"
+name = "a_pf"
+address = 1028
+type = "f32"
+unit = ""
+
+[[registers]]
+table = "em"
+name = "a_freq"
+address = 1033
+type = "f32"
+unit = "Hz"
+
+[[registers]]
+table = "em"
+name = "b_voltage"
+address = 1040
+type = "f32"
+unit = "V"
+
+[[registers]]
+table = "em"
+name = "b_current"
+address = 1042
+type = "f32"
+unit = "A"
+
+[[registers]]
+table = "em"
+name = "b_act_power"
+address = 1044
+type = "f32"
+unit = "W"
+
+[[registers]]
+table = "em"
+name = "b_aprt_power"
+address = 1046
+type = "f32"
+unit = "VA"
+
+[[registers]]
+table = "em"
+name = "b_pf"
+address = 1048
+type = "f32"
+unit = ""
+
+[[registers]]
+table = "em"
+name = "b_freq"
+address = 1053
+type = "f32"
+unit = "Hz"
+
+[[registers]]
+table = "em"
+name = "c_voltage"
+address = 1060
+type = "f32"
+unit = "V"
+
+[[registers]]
+table = "em"
+name = "c_current"
+address = 1062
+type = "f32"
+unit = "A"
+
+[[registers]]
+table = "em"
+name = "c_act_power"
+address = 1064
+type = "f32"
+unit = "W"
+
+[[registers]]
+table = "em"
+name = "c_aprt_power"
+address = 1066
+type = "f32"
+unit = "VA"
+
+[[registers]]
+table = "em"
+name = "c_pf"
+address = 1068
+type = "f32"
+unit = ""
+
+[[registers]]
+table = "em"
+name = "c_freq"
+address = 1073
+type = "f32"
+unit = "Hz"
+
+[[registers]]
+table = "emdata"
+name = "total_act"
+address = 1162
+type = "f32"
+unit = "Wh"
+
+[[registers]]
+table = "emdata"
+name = "total_act_ret"
+address = 1164
+type = "f32"
+unit = "Wh"
+
+[[registers]]
+table = "emdata"
+name = "a_total_act_energy"
+address = 1182
+type = "f32"
+unit = "Wh"
+
+[[registers]]
+table = "emdata"
+name = "a_total_act_ret_energy"
+address = 1184
+type = "f32"
+unit = "Wh"
+
+[[registers]]
+table = "emdata"
+name = "b_total_act_energy"
+address = 1202
+type = "f32"
+unit = "Wh"
+
+[[registers]]
+table = "emdata"
+name = "b_total_act_ret_energy"
+address = 1204
+type = "f32"
+unit = "Wh"
+
+[[registers]]
+table = "emdata"
+name = "c_total_act_energy"
+address = 1222
+type = "f32"
+unit = "Wh"
+
+[[registers]]
+table = "emdata"
+name = "c_total_act_ret_energy"
+address = 1224
+type = "f32"
+unit = "Wh"

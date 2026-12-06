@@ -399,7 +399,7 @@ def test_reads_are_planned_within_their_limits():
 
 
 def test_the_bundled_maps_load():
-    assert bundled_maps() == ["alphaess", "hoymiles-dtu"]
+    assert bundled_maps() == ["alphaess", "hoymiles-dtu", "shelly-pro3em"]
     alpha = load_map("alphaess")
     assert alpha.table_prefix == "alphaess_" and len(alpha.registers) > 150
     soc = next(r for r in alpha.registers if r.name == "soc")
@@ -515,3 +515,93 @@ def test_skip_zero_leaves_out_a_zero_from_a_running_total():
     production = next(f for f in port.fields if f.name == "total_production")
     assert production.decode(bytes(40)) is None
     assert production.decode(bytes(20) + (1184).to_bytes(4, "big") + bytes(16)) == 1184
+
+
+def _f32_words(value: float, word_order: str = "big") -> list[int]:
+    """A 32-bit float as two registers, in the given word order."""
+    high, low = struct.unpack(">2H", struct.pack(">f", value))
+    return [high, low] if word_order == "big" else [low, high]
+
+
+def test_an_f32_is_decoded_in_either_word_order_as_the_shortest_exact_decimal():
+    big = Register(table="t", name="v", address=0, type="f32", word_order="big")
+    little = Register(table="t", name="v", address=0, type="f32", word_order="little")
+    assert big.decode(_f32_words(236.904)) == 236.904
+    assert little.decode(_f32_words(236.904, "little")) == 236.904
+    assert little.decode(_f32_words(236.904)) != 236.904  # the wrong order is not the value
+    assert big.decode(_f32_words(2311297.25)) == 2311297.2  # what a 32-bit float holds
+    assert big.decode(_f32_words(0.0)) == 0.0 and isinstance(big.decode(_f32_words(0.0)), float)
+
+
+def test_an_f32_is_scaled_and_one_that_is_not_finite_or_a_skipped_zero_is_left_out():
+    scaled = Register(table="t", name="v", address=0, type="f32", scale=1000, offset=1)
+    assert scaled.decode(_f32_words(0.125)) == 124.0
+    for value in (float("nan"), float("inf"), float("-inf")):
+        assert scaled.decode(_f32_words(value)) is None
+    skipping = Register(table="t", name="v", address=0, type="f32", skip_zero=True)
+    assert skipping.decode(_f32_words(0.0)) is None
+
+
+def test_the_map_word_order_applies_to_registers_that_do_not_set_their_own():
+    register_map = RegisterMap.model_validate(
+        {
+            "word_order": "little",
+            "registers": [
+                {"table": "t", "name": "a", "address": 0, "type": "u32"},
+                {"table": "t", "name": "b", "address": 2, "type": "u32", "word_order": "big"},
+            ],
+        }
+    )
+    a, b = register_map.registers
+    assert a.decode([0x0002, 0x0001]) == 0x0001_0002
+    assert b.decode([0x0001, 0x0002]) == 0x0001_0002
+    assert Register(table="t", name="c", address=0, type="u32").decode([1, 2]) == 0x0001_0002
+
+
+def test_the_shelly_map_writes_the_names_the_device_uses_from_two_requests():
+    shelly = load_map("shelly-pro3em")
+    assert (shelly.table_prefix, shelly.function, shelly.word_order) == ("shelly_", 4, "little")
+    reads = plan(shelly.registers, shelly.function, shelly.max_read, shelly.max_gap)
+    assert [(r.address, r.count) for r in reads] == [(1011, 64), (1162, 64)]
+
+    values = {
+        1013: 48.786,  # total_act_power
+        1020: 237.2,  # a_voltage
+        1028: 0.3,  # a_pf
+        1073: 50.0,  # c_freq
+        1162: 2311297.0,  # total_act
+        1182: 824064.94,  # a_total_act_energy
+        1184: 0.0,  # a_total_act_ret_energy, a real zero
+    }
+    decoded = {}
+    for read in reads:
+        words = [0] * read.count
+        for address, value in values.items():
+            if read.address <= address < read.address + read.count:
+                words[address - read.address : address - read.address + 2] = _f32_words(
+                    value, "little"
+                )
+        for r in read.registers:
+            decoded[(r.table, r.name)] = r.decode(
+                words[r.address - read.address : r.address - read.address + r.size]
+            )
+    assert decoded[("em", "total_act_power")] == 48.786
+    assert decoded[("em", "a_voltage")] == 237.2
+    assert decoded[("em", "a_pf")] == 0.3
+    assert decoded[("em", "c_freq")] == 50.0
+    assert decoded[("emdata", "total_act")] == 2311297.0
+    assert decoded[("emdata", "a_total_act_energy")] == 824064.94
+    assert decoded[("emdata", "a_total_act_ret_energy")] == 0.0
+
+    names = {(r.table, r.name) for r in shelly.registers}
+    phases = {
+        f"{p}_{f}"
+        for p in "abc"
+        for f in ("voltage", "current", "act_power", "aprt_power", "pf", "freq")
+    }
+    assert names == (
+        {("em", n) for n in phases | {"total_current", "total_act_power", "total_aprt_power"}}
+        | {("emdata", n) for n in ("total_act", "total_act_ret")}
+        | {("emdata", f"{p}_total_act{r}_energy") for p in "abc" for r in ("", "_ret")}
+    )
+    assert shelly.every("emdata") == 60

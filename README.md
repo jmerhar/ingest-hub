@@ -113,7 +113,7 @@ progress trails by design (`{ heating = 6 }`), and `failing_minutes_by_source` t
 | `resmed_sd` | a ResMed CPAP's SD card | imports uploaded or dropped zips | | [ResMed SD cards](docs/sources/resmed.md) |
 | `google_takeout` | Google Health (Fitbit, Pixel Watch) from Google Takeout | imports uploaded or dropped zips | | [Google Health](docs/sources/google.md) |
 | `google_health` | Google Health through its API | polls | a Google Cloud OAuth client, and each person's sign-in | [Google Health](docs/sources/google.md) |
-| `modbus` | a Modbus TCP device, through a register map (AlphaESS, Hoymiles DTU bundled) | reads registers, read-only | the device on the network | [Modbus](docs/sources/modbus.md) |
+| `modbus` | a Modbus TCP device, through a register map (AlphaESS, Hoymiles DTU, Shelly Pro 3EM bundled) | reads registers, read-only | the device on the network | [Modbus](docs/sources/modbus.md) |
 | `alphaess_cloud` | AlphaESS systems' history and daily totals | polls AlphaESS's Open API | a developer account's app ID and secret | [AlphaESS cloud](docs/sources/alphaess.md) |
 | `zaptec` | a Zaptec charger's state and sessions | polls a bridge that holds the Zaptec login | the bridge | [Zaptec](docs/sources/zaptec.md) |
 | `home_connect` | Home Connect appliances: Bosch, Siemens, Neff, … | follows Home Connect's event stream | a registered application, and a sign-in | [Home Connect](docs/sources/home-connect.md) |

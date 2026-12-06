@@ -3,6 +3,15 @@
 Notable changes to ingest-hub. The format follows [Keep a Changelog](https://keepachangelog.com/),
 and versions follow [Semantic Versioning](https://semver.org/).
 
+## Unreleased
+
+### Added
+
+- A bundled Modbus register map for the Shelly Pro 3EM energy meter (`shelly-pro3em`), writing
+  `shelly_em` and `shelly_emdata` with the field names of the device's own status.
+- Register maps can decode 32-bit floats (`type = "f32"`) and set the order of a 32-bit value's
+  two registers (`word_order`, for the map or one register).
+
 ## 0.5.1 — 2026-12-06
 
 ### Fixed
