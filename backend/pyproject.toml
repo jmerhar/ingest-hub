@@ -15,7 +15,7 @@ dependencies = [
     "aiomqtt>=2.5,<3",
     # The Vaillant source's login and API client. Pinned: a release can change how it talks to
     # Vaillant.
-    "myPyllant==0.9.18",
+    "myPyllant==0.9.19",
     "pydantic>=2.13",
     "pydantic-settings>=2.15",
     # Time zones for TZ, which the slim base image may not carry.
