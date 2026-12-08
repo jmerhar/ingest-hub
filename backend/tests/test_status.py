@@ -28,3 +28,24 @@ def test_progress_keeps_the_furthest_point_and_the_latest_label():
     data = status.snapshot()
     assert data["progress"] == {"dev": 200}
     assert data["labels"] == {"dev": "Kitchen plug"}
+
+
+def test_errors_count_failed_attempts_until_a_success():
+    from ingest_hub.collect.status import ATTEMPT_SECONDS
+
+    now = [1000.0]
+    status = SourceStatus("s", "k", "d", clock=lambda: now[0])
+    status.record_error("a")
+    now[0] += ATTEMPT_SECONDS - 1
+    status.record_error("b, the same attempt")
+    assert (status.failing_since, status.failed_attempts) == (1000.0, 1)
+    now[0] += 1
+    status.record_error("c, a new attempt")
+    assert (status.failing_since, status.failed_attempts) == (1000.0, 2)
+    snapshot = status.snapshot()
+    assert snapshot["failing_since"] == 1000.0 and snapshot["failed_attempts"] == 2
+    status.record_success()
+    assert (status.failing_since, status.failed_attempts) == (None, 0)
+    now[0] += 5
+    status.record_error("d")
+    assert (status.failing_since, status.failed_attempts) == (now[0], 1)

@@ -9,6 +9,10 @@ from typing import Any
 
 from jigkit.spool import Spool
 
+#: Errors within this many seconds of the first error of an attempt belong to that attempt, so a
+#: round that reports several problems counts as one failed attempt.
+ATTEMPT_SECONDS = 30.0
+
 
 @dataclass
 class SourceStatus:
@@ -25,6 +29,12 @@ class SourceStatus:
     last_success: float | None = None
     last_error: str | None = None
     last_error_at: float | None = None
+    #: When the source started failing: its first error since its last success.
+    failing_since: float | None = None
+    #: Separate attempts that have failed since the last success (see ``ATTEMPT_SECONDS``).
+    failed_attempts: int = 0
+    #: When the current failed attempt's first error came.
+    _attempt_at: float | None = field(default=None, repr=False)
     #: When a batch of this source was last accepted by its destination.
     last_written: float | None = None
     points_emitted: int = 0
@@ -56,13 +66,23 @@ class SourceStatus:
         self.batches_rejected += 1
 
     def record_success(self) -> None:
-        """Note a successful round of the source's own work."""
+        """Note a successful round of the source's own work, which ends any failure."""
         self.last_success = self.clock()
+        self.failing_since = None
+        self.failed_attempts = 0
+        self._attempt_at = None
 
     def record_error(self, message: str) -> None:
-        """Note an error, keeping the latest."""
+        """Note an error, keeping the latest, and count it as a new failed attempt unless it
+        comes within ``ATTEMPT_SECONDS`` of the current attempt's first error."""
+        now = self.clock()
         self.last_error = message
-        self.last_error_at = self.clock()
+        self.last_error_at = now
+        if self.failing_since is None:
+            self.failing_since = now
+        if self._attempt_at is None or now - self._attempt_at >= ATTEMPT_SECONDS:
+            self._attempt_at = now
+            self.failed_attempts += 1
 
     def record_progress(
         self, stream: str, complete_until_ms: int, label: str | None = None
@@ -89,6 +109,8 @@ class SourceStatus:
                 "last_success",
                 "last_error",
                 "last_error_at",
+                "failing_since",
+                "failed_attempts",
                 "last_written",
                 "points_emitted",
                 "batches_written",

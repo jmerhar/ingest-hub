@@ -1129,10 +1129,10 @@ async def test_a_restored_stall_reaches_the_alert_check_but_answering_devices_ne
     poll = asyncio.create_task(restarted.poll(context))
     for _ in range(20):
         await asyncio.sleep(0)
-    assert _problems(status.snapshot(), config, later, later - 1) == {}, "nothing behind mid-poll"
+    assert _problems(status.snapshot(), config, later) == {}, "nothing behind mid-poll"
     gate.set()
     await poll
-    found = _problems(status.snapshot(), config, later, later - 1)
+    found = _problems(status.snapshot(), config, later)
     assert "stalled" in found and f"device {OTHER[-2:]}" in found["stalled"]
     assert f"device {PLUG[-2:]}" not in found["stalled"]
 

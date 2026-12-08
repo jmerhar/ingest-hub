@@ -90,14 +90,16 @@ checked once a minute:
 
 | Alert | When |
 |---|---|
-| failing | its latest news is an error, and it has not completed a round of work for `failing_minutes` (30) |
+| failing | its latest news is an error, at least two separate attempts have failed since its last completed round, and the first failed `failing_minutes` (30) ago or more |
 | backlog | its spool's oldest batch has waited for `backlog_minutes` (15): the destination is unreachable or refusing writes |
 | stalled | one of its streams' `complete_until` is more than `progress_hours` (3) behind |
 | rejected | its destination refused batches for good since the last check |
 
 `progress_hours_by_source` sets the stall threshold for particular sources, such as one whose
-progress trails by design (`{ heating = 6 }`), and `failing_minutes_by_source` the failing one
-(`{ vaillant = 75 }` for a source that pauses for an hour after an error). An ongoing problem is repeated every
+progress trails by design (`{ heating = 6 }`), and `failing_minutes_by_source` the failing one.
+Errors within 30 s of an attempt's first error count as that attempt, so a source that polls hourly
+is failing when two polls in a row fail, and one that polls every few seconds after
+`failing_minutes` of errors. An ongoing problem is repeated every
 `repeat_hours` (6), and a message follows when it clears.
 
 ## Sources

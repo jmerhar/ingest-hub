@@ -2,8 +2,11 @@
 
 Checked once a minute, per source:
 
-- **failing**: the source's latest news is an error and it has not completed a round of work for
-  ``failing_minutes`` (a source that polls rarely is not failing between polls);
+- **failing**: the source's latest news is an error, at least two separate attempts have failed
+  since its last completed round, and the first failure was ``failing_minutes`` ago or more. A
+  single failed attempt is a blip, however long the source then waits before trying again: a
+  source that polls hourly is announced when two polls in a row fail, one that polls every few
+  seconds after ``failing_minutes`` of failures;
 - **rejected**: its destination refused a batch for good since the last check;
 - **backlog**: its spool's oldest batch has waited longer than ``backlog_minutes``, so its
   destination has been unreachable or refusing writes for that long;
@@ -84,21 +87,21 @@ class _Open:
     announced_at: float
 
 
-def _problems(
-    source: dict[str, Any], config: AlertsConfig, now: float, started: float
-) -> dict[str, str]:
+def _problems(source: dict[str, Any], config: AlertsConfig, now: float) -> dict[str, str]:
     """The problems a source's status snapshot shows, by kind."""
     found: dict[str, str] = {}
     last = source.get("last_success")
     error_at = source.get("last_error_at")
     erring = error_at is not None and (last is None or error_at > last)
-    quiet_for = now - (last if last is not None else started)
+    since = source.get("failing_since")
+    attempts = int(source.get("failed_attempts") or 0)
     name = str(source.get("name"))
     failing_minutes = config.failing_minutes_by_source.get(name, config.failing_minutes)
-    if erring and quiet_for > failing_minutes * 60:
-        since = "since it started" if last is None else f"for {quiet_for / 60:.0f} min"
+    if erring and since is not None and attempts >= 2 and now - since >= failing_minutes * 60:
+        quiet = "since it started" if last is None else f"for {(now - last) / 60:.0f} min"
         found["failing"] = (
-            f"has not completed a round of work {since}: {source.get('last_error') or '?'}"
+            f"has not completed a round of work {quiet}, {attempts} attempts failed: "
+            f"{source.get('last_error') or '?'}"
         )
     spool = source.get("spool") or {}
     oldest = spool.get("oldest_seconds")
@@ -184,7 +187,7 @@ class AlertMonitor:
         started = float(snapshot.get("started_at") or now)
         for source in snapshot.get("sources", []):
             name = str(source.get("name"))
-            current = _problems(source, self._config, now, started)
+            current = _problems(source, self._config, now)
             for kind, detail in current.items():
                 key = (name, kind)
                 known = self._open.get(key)

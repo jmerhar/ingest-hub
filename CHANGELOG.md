@@ -5,6 +5,12 @@ and versions follow [Semantic Versioning](https://semver.org/).
 
 ## Unreleased
 
+### Changed
+
+- The failing alert needs at least two separate failed attempts since a source's last completed
+  round, timed from its first failure, so a single refused request in a source that polls hourly
+  no longer raises it. Errors within 30 s of an attempt's first error count as that attempt.
+
 ### Added
 
 - A bundled Modbus register map for the Shelly Pro 3EM energy meter (`shelly-pro3em`), writing

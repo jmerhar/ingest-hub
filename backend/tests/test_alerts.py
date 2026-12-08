@@ -49,6 +49,18 @@ def healthy(**overrides) -> dict:
     return {**source, **overrides}
 
 
+def failing(last_success=NOW - 3600, attempts=2, since=None, error="TuyaError: boom", **overrides):
+    """A source whose latest news is an error, with ``attempts`` failed since ``since``."""
+    return healthy(
+        last_success=last_success,
+        last_error=error,
+        last_error_at=NOW - 10,
+        failing_since=since if since is not None else NOW - 3600 + 60,
+        failed_attempts=attempts,
+        **overrides,
+    )
+
+
 class Harness:
     def __init__(self, **config) -> None:
         self.sources = [healthy()]
@@ -75,14 +87,12 @@ async def test_a_healthy_source_raises_nothing():
 
 async def test_a_failing_source_is_announced_repeated_and_cleared():
     harness = Harness(failing_minutes=30, repeat_hours=6)
-    harness.sources = [
-        healthy(last_success=NOW - 3600, last_error="TuyaError: boom", last_error_at=NOW - 10)
-    ]
+    harness.sources = [failing()]
     await harness.monitor.check()
     assert harness.titles() == ["ingest-hub: plugs: failing"]
     urls, _, body = harness.sender.sent[0]
     assert urls == ["json://example"]
-    assert "for 60 min: TuyaError: boom" in body
+    assert "for 60 min, 2 attempts failed: TuyaError: boom" in body
     harness.clock.now += 3600
     await harness.monitor.check()
     assert len(harness.sender.sent) == 1  # not repeated within six hours
@@ -108,7 +118,7 @@ async def test_a_rare_poller_between_polls_is_not_failing():
 
 async def test_a_source_that_never_succeeded_counts_from_the_start():
     harness = Harness()
-    harness.sources = [healthy(last_success=None, last_error="refused", last_error_at=NOW - 5)]
+    harness.sources = [failing(last_success=None, error="refused", since=NOW - 3600)]
     await harness.monitor.check()
     assert "since it started" in harness.sender.sent[0][2]
 
@@ -223,16 +233,12 @@ def test_read_urls(tmp_path):
 async def test_a_source_can_have_its_own_failing_threshold():
     harness = Harness(failing_minutes=30, failing_minutes_by_source={"vaillant": 75})
     harness.sources = [
-        healthy(name="frank", last_success=NOW - 3600, last_error="boom", last_error_at=NOW - 10),
-        healthy(name="vaillant", last_success=NOW - 3600, last_error="503", last_error_at=NOW - 10),
+        failing(name="frank", since=NOW - 60 * 60),
+        failing(name="vaillant", since=NOW - 60 * 60),
     ]
     await harness.monitor.check()
     assert harness.titles() == ["ingest-hub: frank: failing"]
-    harness.sources = [
-        healthy(
-            name="vaillant", last_success=NOW - 80 * 60, last_error="503", last_error_at=NOW - 10
-        ),
-    ]
+    harness.sources = [failing(name="vaillant", since=NOW - 80 * 60)]
     await harness.monitor.check()
     assert harness.titles()[-1] == "ingest-hub: vaillant: failing"
 
@@ -262,9 +268,7 @@ def _monitor(tmp_path, clock, sender, sources, state_file, **config):
 async def test_an_open_alert_survives_a_restart_and_is_cleared_after_it(tmp_path):
     state = tmp_path / "state" / "alerts-open.json"
     clock, sender = Clock(), Sender()
-    stalled = [
-        healthy(last_success=NOW - 3600, last_error="TuyaError: boom", last_error_at=NOW - 10)
-    ]
+    stalled = [failing()]
     before = _monitor(tmp_path, clock, sender, stalled, state, failing_minutes=30)
     await before.check()
     assert "ingest-hub: plugs: failing" in [t for _, t, _ in sender.sent]
@@ -283,9 +287,7 @@ async def test_an_open_alert_survives_a_restart_and_is_cleared_after_it(tmp_path
 async def test_a_restart_does_not_repeat_an_alert_that_is_still_open(tmp_path):
     state = tmp_path / "alerts-open.json"
     clock, sender = Clock(), Sender()
-    stalled = [
-        healthy(last_success=NOW - 3600, last_error="TuyaError: boom", last_error_at=NOW - 10)
-    ]
+    stalled = [failing()]
     await _monitor(tmp_path, clock, sender, stalled, state, failing_minutes=30).check()
     clock.now += 3600  # an hour later, still failing, within the repeat window
     await _monitor(tmp_path, clock, sender, stalled, state, failing_minutes=30).check()
@@ -304,9 +306,7 @@ async def test_a_damaged_state_file_starts_with_no_open_alerts(tmp_path, caplog)
 
 async def test_without_a_state_file_nothing_is_written(tmp_path):
     clock, sender = Clock(), Sender()
-    stalled = [
-        healthy(last_success=NOW - 3600, last_error="TuyaError: boom", last_error_at=NOW - 10)
-    ]
+    stalled = [failing()]
     await _monitor(tmp_path, clock, sender, stalled, None, failing_minutes=30).check()
     assert list(tmp_path.iterdir()) == []
 
@@ -320,3 +320,45 @@ async def test_an_alert_restored_after_a_restart_is_not_cleared_before_a_round_c
     harness.sources = [healthy(progress={"dev-0": int((NOW - 60) * 1000)})]
     await harness.monitor.check()
     assert "ingest-hub: plugs: stalled cleared" in harness.titles()
+
+
+async def test_one_failed_attempt_is_not_failing_however_long_the_wait_after_it():
+    harness = Harness(failing_minutes=30)
+    # An hourly source whose last poll failed once: its last success is an hour old.
+    harness.sources = [failing(attempts=1, since=NOW - 50 * 60)]
+    await harness.monitor.check()
+    assert harness.sender.sent == []
+
+
+async def test_a_second_failed_attempt_is_failing_once_the_first_is_old_enough():
+    harness = Harness(failing_minutes=30)
+    harness.sources = [failing(attempts=2, since=NOW - 20 * 60)]
+    await harness.monitor.check()
+    assert harness.sender.sent == [], "two attempts, but failing for 20 min only"
+    harness.clock.now += 10 * 60
+    await harness.monitor.check()
+    assert harness.titles() == ["ingest-hub: plugs: failing"]
+
+
+async def test_failed_attempts_come_from_the_source_status_end_to_end():
+    from ingest_hub.collect.status import ATTEMPT_SECONDS, SourceStatus
+
+    clock = Clock()
+    status = SourceStatus("plugs", "x", "home", clock=clock)
+    status.record_success()
+    clock.now += 3600
+    status.record_error("Too Many Requests")
+    status.record_error("Too Many Requests, again in the same round")
+    harness = Harness(failing_minutes=30)
+    harness.clock = clock
+    harness.monitor._clock = clock
+    harness.sources = [status.snapshot()]
+    await harness.monitor.check()
+    assert harness.sender.sent == [], "one bad round is one attempt"
+
+    clock.now += 3600  # the next hourly round fails too
+    status.record_error("Too Many Requests")
+    harness.sources = [status.snapshot()]
+    await harness.monitor.check()
+    assert harness.titles() == ["ingest-hub: plugs: failing"]
+    assert ATTEMPT_SECONDS < 3600  # an hour apart is always a new attempt
