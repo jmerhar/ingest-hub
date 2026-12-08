@@ -17,6 +17,13 @@ and versions follow [Semantic Versioning](https://semver.org/).
   Home Connect waits its default 60 s for a zero or fractional value, which the header does not
   allow.
 
+### Fixed
+
+- A local Tuya device whose protocol version has answered is not tried at the other versions when
+  a read fails, and neither is one that accepts the connection but does not reply in time. A
+  silent device on 3.4 or 3.5 fails like a wrong version, so each read of it tried all three, about
+  18 s, and every poll waited for it, slowing the reads of every other device.
+
 ### Added
 
 - A bundled Modbus register map for the Shelly Pro 3EM energy meter (`shelly-pro3em`), writing

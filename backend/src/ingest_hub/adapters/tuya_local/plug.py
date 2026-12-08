@@ -3,8 +3,11 @@
 A device answers on TCP 6668 at its address, or at the port an override names (for a device seen
 through a forwarded port). Its protocol version is the one the LAN announced when there is one;
 otherwise the versions are tried in the order evcc uses, 3.5, 3.4 and 3.3, and the first that
-answers is remembered for the device. A device that cannot be reached at all is not tried at the
-other versions, because the version only matters once a connection is open.
+answers is remembered for the device. Once a version has answered, a failed read is not tried at
+the other versions: the device is down, not changed. Neither is a device that cannot be reached
+or gives no reply in time. For versions 3.4 and 3.5 a device that accepts the connection and then
+stays silent fails like a wrong version (TinyTuya's 914), so without this rule a silent device
+would cost a timeout per version on every read.
 
 TinyTuya is synchronous, so each read runs in a worker thread, which cannot be cancelled. Each read
 is bounded by short timeouts and a single retry, so a device that does not answer holds its thread
@@ -31,8 +34,9 @@ CONNECT_ATTEMPTS = 2
 CONNECT_RETRY_DELAY_SECONDS = 0.5
 #: Times a request is sent again after a reply times out.
 SEND_RETRIES = 1
-#: TinyTuya's error codes for a connection that could not be opened: refused, or no answer.
-UNREACHABLE = frozenset({"901", "905"})
+#: TinyTuya's error codes for a device that gives no reply: the connection refused (901), not
+#: answered (905), or open with no reply in time (902).
+UNREACHABLE = frozenset({"901", "902", "905"})
 
 
 class PlugError(Exception):
@@ -43,7 +47,13 @@ class LocalPlug:
     """One device's data points, read over its local protocol."""
 
     def __init__(
-        self, device_id: str, address: str, local_key: str, port: int, version: str
+        self,
+        device_id: str,
+        address: str,
+        local_key: str,
+        port: int,
+        version: str,
+        confirmed: bool = False,
     ) -> None:
         self._id = device_id
         self._key = local_key
@@ -52,6 +62,8 @@ class LocalPlug:
         self.port = port
         #: The version that answered last, or the announced one; None until one has answered.
         self.version: str | None = version or None
+        #: Whether ``version`` has answered; then a failed read tries no other version.
+        self.confirmed = confirmed and self.version is not None
 
     async def read(self) -> dict[str, Any]:
         """The device's data points by number as text, read now."""
@@ -60,11 +72,12 @@ class LocalPlug:
     def _read(self) -> dict[str, Any]:
         # The version last known to work, or the announced one, is tried first, then the others, so
         # a device that changed version still answers.
-        candidates = (
-            (self.version,) + tuple(v for v in VERSIONS if v != self.version)
-            if self.version
-            else VERSIONS
-        )
+        if self.confirmed and self.version:
+            candidates: tuple[str, ...] = (self.version,)
+        elif self.version:
+            candidates = (self.version,) + tuple(v for v in VERSIONS if v != self.version)
+        else:
+            candidates = VERSIONS
         for version in candidates:
             device = tinytuya.Device(
                 self._id,
@@ -80,7 +93,8 @@ class LocalPlug:
             reply = device.status()
             if isinstance(reply, Mapping) and isinstance(reply.get("dps"), Mapping):
                 self.version = version
+                self.confirmed = True
                 return dict(reply["dps"])
             if isinstance(reply, Mapping) and reply.get("Err") in UNREACHABLE:
-                raise PlugError(f"cannot be reached at {self.address}:{self.port}")
+                raise PlugError(f"does not reply at {self.address}:{self.port}")
         raise PlugError(f"does not answer at {self.address}:{self.port}")

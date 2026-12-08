@@ -367,7 +367,12 @@ class TuyaLocalSource:
             return
         version = address.version or target.plug.version or ""
         target.plug = LocalPlug(
-            target.device.id, address.host, target.device.local_key, address.port, version
+            target.device.id,
+            address.host,
+            target.device.local_key,
+            address.port,
+            version,
+            confirmed=target.plug.confirmed and version == target.plug.version,
         )
 
     def _report_failing(self, context: SourceContext, target: _Target, message: str) -> None:
@@ -473,7 +478,8 @@ class TuyaLocalSource:
         self, device: AccountDevice, address: _Address, previous: _Target | None
     ) -> _Target:
         """A target for a device. A refresh keeps the device's integrator, so its carried energy
-        survives, and its failing state, so a device that stays down is reported once."""
+        survives, its failing state, so a device that stays down is reported once, and whether its
+        version has answered, so a device that is down is not tried at every other version."""
         if previous is None:
             integrator = Integrator(int(self._params.max_gap_seconds * 1000))
             failing = False
@@ -483,7 +489,15 @@ class TuyaLocalSource:
             failing = previous.failing
             known_version = previous.plug.version or ""
         version = address.version or known_version
-        plug = LocalPlug(device.id, address.host, device.local_key, address.port, version)
+        confirmed = previous is not None and previous.plug.confirmed
+        plug = LocalPlug(
+            device.id,
+            address.host,
+            device.local_key,
+            address.port,
+            version,
+            confirmed=confirmed and version == known_version,
+        )
         return _Target(device, plug, integrator, failing)
 
     async def _read(

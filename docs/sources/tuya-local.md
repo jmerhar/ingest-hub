@@ -18,10 +18,12 @@ account but should not be read. Every other device in the account is read automa
   poll: it is read as soon as the file places it, without waiting for the next refresh.
 
 A protocol version that is not announced or overridden is detected on first contact, trying 3.5,
-3.4 and 3.3 in that order, and remembered.
+3.4 and 3.3 in that order, and remembered. Once a version has answered, a failed read tries no
+other version, so a device that is down costs one version's timeout per poll, not three.
 
 A read waits 3 seconds for a connection and for each reply, and tries a connection twice. A device
-that cannot be reached is given up on after about 6.5 seconds without trying the other versions.
+that cannot be reached, or does not reply in time, is given up on without trying the other
+versions.
 
 ## Tables and fields
 

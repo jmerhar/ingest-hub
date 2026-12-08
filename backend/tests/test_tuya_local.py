@@ -473,7 +473,7 @@ async def test_a_plug_that_answers_no_version_is_reported_without_its_key(fake_t
     assert fake_tinytuya.tried == [3.5, 3.4, 3.3]
 
 
-@pytest.mark.parametrize("code", ["901", "905"])
+@pytest.mark.parametrize("code", ["901", "902", "905"])
 async def test_a_plug_that_cannot_be_reached_is_not_tried_at_the_other_versions(
     fake_tinytuya, code
 ):
@@ -483,7 +483,7 @@ async def test_a_plug_that_cannot_be_reached_is_not_tried_at_the_other_versions(
     with pytest.raises(PlugError) as error:
         await LocalPlug(PLUG, "192.0.2.5", KEY, 6668, "").read()
     assert fake_tinytuya.tried == [3.5]
-    assert "cannot be reached at 192.0.2.5:6668" in str(error.value)
+    assert "does not reply at 192.0.2.5:6668" in str(error.value)
     assert KEY not in str(error.value)
 
 
@@ -505,6 +505,63 @@ async def test_every_read_is_bounded_by_short_timeouts_and_one_retry(fake_tinytu
         + (plug_module.CONNECT_ATTEMPTS - 1) * plug_module.CONNECT_RETRY_DELAY_SECONDS
     )
     assert worst <= 10  # an unreachable device frees its thread within one poll interval
+
+
+async def test_a_plug_whose_version_answered_is_not_tried_at_the_others_when_down(fake_tinytuya):
+    from ingest_hub.adapters.tuya_local.plug import LocalPlug
+
+    fake_tinytuya.answers_at = (3.5,)
+    plug = LocalPlug(PLUG, "192.0.2.5", KEY, 6668, "3.5")
+    await plug.read()
+    assert plug.confirmed
+
+    # Down now: a silent 3.5 device fails like a wrong version (914).
+    fake_tinytuya.answers_at = ()
+    fake_tinytuya.tried.clear()
+    with pytest.raises(PlugError):
+        await plug.read()
+    assert fake_tinytuya.tried == [3.5]
+
+
+async def test_an_unconfirmed_version_is_still_followed_by_the_others(fake_tinytuya):
+    from ingest_hub.adapters.tuya_local.plug import LocalPlug
+
+    plug = LocalPlug(PLUG, "192.0.2.5", KEY, 6668, "3.5", confirmed=False)
+    with pytest.raises(PlugError):
+        await plug.read()
+    assert fake_tinytuya.tried == [3.5, 3.4, 3.3]
+    assert not LocalPlug(PLUG, "192.0.2.5", KEY, 6668, "", confirmed=True).confirmed
+
+
+async def test_a_confirmed_version_survives_a_refresh_and_a_move_but_not_a_new_version(
+    tmp_path, monkeypatch
+):
+    plugs = Plugs()
+    plugs.answers[PLUG] = {"19": 100}
+    lan = {PLUG: {"ip": "192.0.2.5", "version": "3.5", "seen_at": NOW}}
+    source, _ = source_for(tmp_path, monkeypatch, [service_device(PLUG)], plugs, lan=lan)
+    harness = Harness(tmp_path)
+    await source.poll(harness.context)
+    source._plan.targets[PLUG].plug.confirmed = True  # the stand-in read does not set it
+
+    harness.now += 3600  # a refresh rebuilds the plug
+    write_lan(tmp_path / "lan.json", {PLUG: {**lan[PLUG], "seen_at": harness.now}})
+    await source.poll(harness.context)
+    assert source._plan.targets[PLUG].plug.confirmed
+
+    harness.now += 10  # it moves, same version
+    write_lan(
+        tmp_path / "lan.json", {PLUG: {**lan[PLUG], "ip": "192.0.2.9", "seen_at": harness.now}}
+    )
+    await source.poll(harness.context)
+    assert source._plan.targets[PLUG].plug.address == "192.0.2.9"
+    assert source._plan.targets[PLUG].plug.confirmed
+
+    harness.now += 10  # it moves and announces another version
+    moved = {"ip": "192.0.2.10", "version": "3.4", "seen_at": harness.now}
+    write_lan(tmp_path / "lan.json", {PLUG: moved})
+    await source.poll(harness.context)
+    assert not source._plan.targets[PLUG].plug.confirmed
 
 
 def test_the_service_answers_that_are_not_a_device_list_are_errors():
