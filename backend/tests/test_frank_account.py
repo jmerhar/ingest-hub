@@ -16,6 +16,7 @@ from pydantic import ValidationError
 
 from ingest_hub.adapters import frank
 from ingest_hub.adapters.frank import FrankParams, FrankSource
+from ingest_hub.adapters.frank import account as frank_account
 from ingest_hub.adapters.frank.account import (
     GIVE_UP_DAYS,
     STATE_FILE,
@@ -221,8 +222,11 @@ class Harness:
             self.batches.append(points)
             return self.accept
 
-        async def sleep(_seconds):
-            return None
+        #: Every wait the account asked for, in order.
+        self.sleeps: list[float] = []
+
+        async def sleep(seconds):
+            self.sleeps.append(seconds)
 
         self.progress = []
         self.context = SourceContext(
@@ -677,7 +681,7 @@ async def test_the_source_reports_a_failing_account_and_keeps_the_prices(tmp_pat
     sleeps: list[float] = []
 
     async def sleep(seconds):
-        if seconds < 1:  # the spacing between requests
+        if seconds <= frank_account.SPACING:  # the spacing between requests
             return
         harness.now += seconds
         sleeps.append(seconds)
@@ -947,3 +951,104 @@ def test_nothing_is_restored_before_usage_was_ever_complete(tmp_path):
         vat_rate=0.21,
     ).restore(harness.context)
     assert harness.progress == []
+
+
+# --- requests Frank refuses as too many ---------------------------------------
+
+
+def _limited_after(api: Frank, refusals: int, status: int = 200, body: str | None = None):
+    """A responder that refuses the first ``refusals`` requests as too many, then answers as
+    ``api`` does."""
+    left = [refusals]
+
+    def respond(request):
+        if left[0] > 0:
+            left[0] -= 1
+            return status, body or json.dumps({"errors": [{"message": "Too Many Requests"}]})
+        return api(request)
+
+    return respond
+
+
+async def _account_query(tmp_path, respond, harness):
+    async with serving(StubServer(respond=respond)) as server, httpx2.AsyncClient() as client:
+        account = FrankAccount(
+            client,
+            server.url,
+            EMAIL,
+            PASSWORD,
+            prefix="frank_",
+            timezone="Europe/Amsterdam",
+            history_days=0,
+            vat_rate=0.21,
+        )
+        return await account.query(harness.context, "query { userSites { reference } }")
+
+
+@pytest.mark.parametrize("status", [200, 429])
+async def test_a_request_refused_as_too_many_is_tried_again_after_a_wait(tmp_path, status):
+    api = Frank()
+    harness = Harness(tmp_path)
+    data = await _account_query(tmp_path, _limited_after(api, 2, status), harness)
+    assert data["userSites"][0]["reference"] == "SITE1"
+    waits = [s for s in harness.sleeps if s != frank_account.SPACING]
+    assert waits == [frank_account.RATE_LIMIT_WAIT, frank_account.RATE_LIMIT_WAIT]
+    assert set(harness.sleeps) <= {frank_account.SPACING, frank_account.RATE_LIMIT_WAIT}
+
+
+async def test_a_request_refused_every_time_fails_after_its_retries(tmp_path):
+    api = Frank()
+    harness = Harness(tmp_path)
+    with pytest.raises(FrankAccountError, match="Too Many Requests"):
+        await _account_query(tmp_path, _limited_after(api, 99), harness)
+    waits = [s for s in harness.sleeps if s != frank_account.SPACING]
+    assert waits == [frank_account.RATE_LIMIT_WAIT] * frank_account.RATE_LIMIT_RETRIES
+
+
+async def test_a_429_without_json_is_retried_and_then_reported(tmp_path):
+    api = Frank()
+    harness = Harness(tmp_path)
+    respond = _limited_after(api, 99, status=429, body="slow down")
+    with pytest.raises(FrankAccountError, match="HTTP 429 without JSON"):
+        await _account_query(tmp_path, respond, harness)
+    assert harness.sleeps.count(frank_account.RATE_LIMIT_WAIT) == frank_account.RATE_LIMIT_RETRIES
+
+
+async def test_another_error_is_not_retried(tmp_path):
+    api = Frank()
+    harness = Harness(tmp_path)
+    body = json.dumps({"errors": [{"message": "Something else went wrong"}]})
+    with pytest.raises(FrankAccountError, match="Something else"):
+        await _account_query(tmp_path, _limited_after(api, 99, body=body), harness)
+    assert frank_account.RATE_LIMIT_WAIT not in harness.sleeps
+
+
+@pytest.mark.parametrize(
+    ("header", "wait"),
+    [(None, 60.0), ("12", 12.0), ("86400", 300.0), ("not a time", 60.0)],
+)
+async def test_the_wait_follows_retry_after_within_bounds(tmp_path, monkeypatch, header, wait):
+    api = Frank()
+    harness = Harness(tmp_path)
+    respond = _limited_after(api, 1)
+    # The stand-in server sends no headers, so the refusal gets its Retry-After here.
+    headers = {"retry-after": header} if header is not None else {}
+    original = httpx2.AsyncClient.post
+
+    async def post(self, *args, **kwargs):
+        response = await original(self, *args, **kwargs)
+        if response.status_code == 200 and "Too Many" in response.text:
+            response.headers.update(headers)
+        return response
+
+    monkeypatch.setattr(httpx2.AsyncClient, "post", post)
+    await _account_query(tmp_path, respond, harness)
+    assert [s for s in harness.sleeps if s != frank_account.SPACING] == [wait]
+
+
+async def test_requests_are_a_second_apart(tmp_path):
+    api = Frank()
+    api.batteries, api.heaters = [], []
+    harness = await poll(tmp_path, api, history_days=0)
+    assert harness.sleeps and set(harness.sleeps) == {1.0}
+    assert len(harness.sleeps) == len(api.requests)

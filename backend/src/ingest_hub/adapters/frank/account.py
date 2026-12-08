@@ -55,6 +55,7 @@ from typing import Any
 from zoneinfo import ZoneInfo
 
 import httpx2
+from jigkit.retry import retry_after
 from jigkit.sinks import Point, Precision
 
 from ingest_hub.collect import Progress, SourceContext
@@ -62,9 +63,15 @@ from ingest_hub.collect import Progress, SourceContext
 logger = logging.getLogger(__name__)
 
 STATE_FILE = "frank-account.json"
-#: Seconds between one request and the next.
-SPACING = 0.4
+#: Seconds between one request and the next. A round is a few dozen requests once an hour; Frank
+#: refuses one now and then when they come closer together.
+SPACING = 1.0
 TIMEOUT = 30.0
+#: Times a request Frank refuses as too many is tried again, after its Retry-After or
+#: ``RATE_LIMIT_WAIT`` seconds, at most ``RATE_LIMIT_MAX_WAIT``; the round keeps what it has read.
+RATE_LIMIT_RETRIES = 3
+RATE_LIMIT_WAIT = 60.0
+RATE_LIMIT_MAX_WAIT = 300.0
 #: Days after which a day Frank still reports incomplete is taken as it is.
 GIVE_UP_DAYS = 7
 #: Hours a carrier other than electricity may lack and still count as whole: Frank leaves out a gas
@@ -170,7 +177,28 @@ class FrankAccount:
 
     # ------------------------------------------------------------------ requests
     async def _post(self, context: SourceContext, query: str, variables: dict, token: str | None):
-        await context.sleep(SPACING)
+        """One request's answer, tried again after a wait when Frank refuses it as too many."""
+        retries = 0
+        while True:
+            await context.sleep(SPACING)
+            response, answer = await self._send(query, variables, token)
+            if not _rate_limited(response, answer) or retries == RATE_LIMIT_RETRIES:
+                break
+            retries += 1
+            wait = retry_after(
+                response.headers,
+                default=RATE_LIMIT_WAIT,
+                maximum=RATE_LIMIT_MAX_WAIT,
+            )
+            logger.warning("Frank: too many requests; trying again in %.0f s", wait)
+            await context.sleep(wait)
+        if not isinstance(answer, dict):
+            raise FrankAccountError(f"Frank answered HTTP {response.status_code} without JSON")
+        return answer
+
+    async def _send(
+        self, query: str, variables: dict, token: str | None
+    ) -> tuple[httpx2.Response, dict[str, Any] | None]:
         headers = {"Authorization": f"Bearer {token}"} if token else {}
         try:
             response = await self._client.post(
@@ -185,9 +213,7 @@ class FrankAccount:
             answer = response.json()
         except ValueError:
             answer = None
-        if not isinstance(answer, dict):
-            raise FrankAccountError(f"Frank answered HTTP {response.status_code} without JSON")
-        return answer
+        return response, answer if isinstance(answer, dict) else None
 
     async def _login(self, context: SourceContext) -> str:
         answer = await self._post(
@@ -552,6 +578,13 @@ def _supplied(site: dict[str, Any]) -> frozenset[str]:
     if not segments:
         return frozenset({"electricity"})
     return frozenset(SEGMENTS[s] for s in segments if s in SEGMENTS)
+
+
+def _rate_limited(response: httpx2.Response, answer: dict[str, Any] | None) -> bool:
+    """Whether Frank refused a request as too many: HTTP 429, or an error saying so."""
+    if response.status_code == 429:
+        return True
+    return answer is not None and "too many requests" in _messages(answer).lower()
 
 
 def _messages(answer: dict[str, Any]) -> str:

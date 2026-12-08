@@ -528,7 +528,16 @@ async def test_an_answer_without_data_has_no_appliances():
         assert await HomeConnectApi(client, "token", server.url).appliances() == []
 
 
-@pytest.mark.parametrize(("header", "wait"), [("120", 120.0), ("0", 1.0), ("soon", 60.0)])
+@pytest.mark.parametrize(
+    ("header", "wait"),
+    [
+        ("120", 120.0),
+        ("0", 60.0),
+        ("1.5", 60.0),
+        ("soon", 60.0),
+        ("Thu, 01 Jan 1970 00:00:00 GMT", 60.0),
+    ],
+)
 def test_a_rate_limit_waits_as_long_as_home_connect_asks(header, wait):
     response = httpx2.Response(429, headers={"Retry-After": header})
     with pytest.raises(api.RateLimited) as raised:

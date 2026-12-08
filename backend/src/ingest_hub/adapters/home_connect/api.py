@@ -20,10 +20,13 @@ from dataclasses import dataclass, field
 from typing import Any
 
 import httpx2
+from jigkit.retry import retry_after
 
 from ingest_hub.adapters.home_connect.auth import URL
 
 TIMEOUT = 30.0
+#: Seconds to wait after a 429 that names no usable Retry-After.
+RATE_LIMIT_WAIT = 60.0
 #: The longest the event stream may stay silent: two keep-alives and a margin.
 STREAM_READ_TIMEOUT = 130.0
 ACCEPT = "application/vnd.bsh.sdk.v1+json"
@@ -95,11 +98,7 @@ def _raise_for(response: httpx2.Response) -> None:
     if response.status_code == 401:
         raise Unauthorized("Home Connect refused the access token")
     if response.status_code == 429:
-        try:
-            wait = float(response.headers.get("retry-after") or 60)
-        except ValueError:
-            wait = 60.0
-        raise RateLimited(max(wait, 1.0))
+        raise RateLimited(retry_after(response.headers, default=RATE_LIMIT_WAIT))
     key = _error_key(response)
     raise ApiError(f"Home Connect answered HTTP {response.status_code} {key}".rstrip())
 

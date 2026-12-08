@@ -10,6 +10,12 @@ and versions follow [Semantic Versioning](https://semver.org/).
 - The failing alert needs at least two separate failed attempts since a source's last completed
   round, timed from its first failure, so a single refused request in a source that polls hourly
   no longer raises it. Errors within 30 s of an attempt's first error count as that attempt.
+- The Frank Energie account source spaces its requests a second apart, and retries a request
+  Frank refuses as too many after its Retry-After (60 s without one, at most 5 min), up to three
+  times, keeping what the round has read.
+- Retry-After is read with jigkit's `retry_after` (jigkit 0.24.0), which also takes HTTP dates;
+  Home Connect waits its default 60 s for a zero or fractional value, which the header does not
+  allow.
 
 ### Added
 
