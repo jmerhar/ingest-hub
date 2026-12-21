@@ -15,13 +15,13 @@ dependencies = [
     "aiomqtt>=2.5,<3",
     # The Vaillant source's login and API client. Pinned: a release can change how it talks to
     # Vaillant.
-    "myPyllant==0.9.21",
+    "myPyllant==0.9.23",
     "pydantic>=2.13",
     "pydantic-settings>=2.15",
     # Time zones for TZ, which the slim base image may not carry.
     "tzdata>=2026.5",
     # The local Tuya source's LAN protocol. Pinned: a release can change how devices are read.
-    "tinytuya==1.21.2",
+    "tinytuya==1.22.0",
 ]
 
 [project.optional-dependencies]
